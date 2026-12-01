@@ -74,7 +74,8 @@ final class EditorText: SurfaceView {
     let summaryText: EditorText, promptText: EditorText, originalText: EditorText, explanationText: EditorText
     let segments: ChoiceSegments
     private let sourceIcon = NSImageView()
-    let reviewOriginal = TextDocument(), reviewOriginalScroll = NSScrollView()
+    let reviewOriginal = TextDocument()
+    var reviewOriginalScroll: NSScrollView { reviewOriginal.scroll }
     private let contentRule = SurfaceView(color: Theme.border, radius: 0, border: nil)
     private let promptLabel = Theme.label("Prompt *", size: 14, weight: .medium)
     private let originalLabel = Theme.label("原始经验", size: 14, weight: .medium)
@@ -106,9 +107,8 @@ final class EditorText: SurfaceView {
         categoryArrow.image = DesignAssets.image("Down"); categoryBox.addSubview(categoryArrow)
         categoryButton.font = .systemFont(ofSize: 14); categoryButton.onPress = { [weak self] in self?.chooseCategory() }
         [candidateEditor, adoptButton, segments, contentRule, promptLabel, promptText, originalLabel, originalText, explanationLabel, explanationText, explanationRule].forEach(content.addSubview)
-        content.addSubview(reviewOriginalScroll); reviewOriginalScroll.drawsBackground = false; reviewOriginalScroll.hasVerticalScroller = true
-        reviewOriginalScroll.scrollerStyle = .overlay; reviewOriginalScroll.documentView = reviewOriginal
-        reviewOriginal.set(Theme.body(draft.entry.originalExperience, size: 16, lineHeight: 32), width: 640)
+        content.addSubview(reviewOriginalScroll)
+        reviewOriginal.text.textStorage?.setAttributedString(Theme.body(draft.entry.originalExperience, size: 16, lineHeight: 32))
         reviewOriginalScroll.isHidden = true
         for edit in [summaryText, promptText, originalText, explanationText] { edit.text.delegate = self }
         // The long content editors use the surrounding panel as their surface.
@@ -361,7 +361,6 @@ final class EditorText: SurfaceView {
             reviewOriginalScroll.isHidden = segments.selectedIndex != 1
             let originalY = textY + (sourceBox.isHidden ? 0 : 52)
             reviewOriginalScroll.frame = NSRect(x: 32, y: originalY, width: min(640, cw - 64), height: max(80, h - originalY - 80))
-            reviewOriginal.arrange(width: reviewOriginalScroll.contentSize.width)
             for field in [promptText, explanationText] { field.frame = NSRect(x: 20, y: textY, width: cw - 40, height: max(80, h - textY - 80)) }
 
         }
@@ -399,7 +398,6 @@ final class EditorText: SurfaceView {
             originalExcerpt.frame = NSRect(x: 12, y: 36, width: w - 72, height: 20)
             reviewOriginalScroll.isHidden = !originalExpanded
             reviewOriginalScroll.frame = NSRect(x: 36, y: tabsY + 36, width: w - 72, height: extra + 20)
-            reviewOriginal.arrange(width: reviewOriginalScroll.contentSize.width)
             tabsY = originalBand.frame.maxY + 12
         }
         let removeSpace: CGFloat = workbenchMode ? 48 : 0

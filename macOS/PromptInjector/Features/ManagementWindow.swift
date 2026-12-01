@@ -254,7 +254,8 @@ final class ManagementSummaryCell: NSTableCellView {
     let categoryLabel = Theme.label(size: 13, weight: .medium)
     let heading = Theme.label(size: 22, weight: .medium), summary = Theme.label(size: 13, color: Theme.secondary)
     private let rule = SurfaceView(color: Theme.border, radius: 0, border: nil)
-    let document = TextDocument(), scroll = NSScrollView()
+    let document = TextDocument()
+    var scroll: NSScrollView { document.scroll }
     let segments = ChoiceSegments(["Prompt", "作者原文", "整理说明"])
     let copyButton = ActionButton(title: "", symbol: "doc.on.doc", target: nil, action: nil), editButton = ActionButton(title: "", symbol: "pencil", target: nil, action: nil)
     let deleteButton = ActionButton(title: "", symbol: "trash", target: nil, action: nil)
@@ -276,7 +277,6 @@ final class ManagementSummaryCell: NSTableCellView {
         table.backgroundColor = .clear; table.rowHeight = 80; table.intercellSpacing = NSSize(width: 0, height: 4)
         table.focusRingType = .none; table.dataSource = self; table.delegate = self; table.allowsEmptySelection = true
         listScroll.drawsBackground = false; listScroll.hasVerticalScroller = true; listScroll.scrollerStyle = .overlay; listScroll.documentView = table
-        scroll.drawsBackground = false; scroll.hasVerticalScroller = true; scroll.scrollerStyle = .overlay; scroll.documentView = document
         copyButton.outlined = true; editButton.outlined = true
         copyButton.toolTip = "复制完整 Prompt"; copyButton.setAccessibilityLabel("复制完整 Prompt")
         editButton.toolTip = "编辑条目"; editButton.setAccessibilityLabel("编辑条目")
@@ -342,7 +342,7 @@ final class ManagementSummaryCell: NSTableCellView {
             case 1:
                 if !entry.source.isEmpty {
                     let source = NSMutableAttributedString(attributedString: Theme.body(entry.source, size: 13, color: Theme.secondary, lineHeight: 24))
-                    if let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) {
+                    if let detector = SourceLink.detector {
                         for match in detector.matches(in: entry.source, range: NSRange(location: 0, length: (entry.source as NSString).length)) {
                             if let url = match.url, ["http", "https"].contains(url.scheme?.lowercased() ?? "") { source.addAttribute(.link, value: url, range: match.range) }
                         }
@@ -354,7 +354,7 @@ final class ManagementSummaryCell: NSTableCellView {
             default: content.append(Theme.body(entry.prompt, size: 16, lineHeight: 32))
             }
         }
-        document.set(content, width: max(100, scroll.contentSize.width))
+        document.text.textStorage?.setAttributedString(content)
     }
     override func layout() {
         super.layout(); let listWidth: CGFloat = bounds.width >= 1100 ? 352 : 280
@@ -383,7 +383,6 @@ final class ManagementSummaryCell: NSTableCellView {
         for (index, button) in [copyButton, editButton, deleteButton].enumerated() {
             button.frame = NSRect(x: w - pad - 140 + CGFloat(index) * 50, y: h - 64, width: 40, height: 40)
         }
-        document.arrange(width: scroll.contentSize.width)
     }
 }
 
@@ -396,6 +395,8 @@ final class ManagementSummaryCell: NSTableCellView {
     private var navigationGeneration = 0
     private var counts: [PromptCategory] = []
     private(set) var isSaving = false
+    private var searchWork: DispatchWorkItem?
+    private var statisticsPending = false
     private var draftWork: DispatchWorkItem?
     private var afterSave: (() -> Void)?
     private let generator: PromptGenerating
@@ -497,11 +498,16 @@ final class ManagementSummaryCell: NSTableCellView {
         root.libraryView.editButton.onPress = { [weak self] in self?.editEntry() }
         root.libraryView.onDelete = { [weak self] in self?.deleteSelected() }
         NotificationCenter.default.addObserver(self, selector: #selector(changed), name: .promptLibraryChanged, object: library)
+        NotificationCenter.default.addObserver(self, selector: #selector(refreshVisibleStatistics), name: .promptUsageChanged, object: library)
         reloadCounts(); showLibrary(category: nil)
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-    deinit { NotificationCenter.default.removeObserver(self); draftWork?.cancel(); weeklyTask?.cancel() }
+    deinit { NotificationCenter.default.removeObserver(self); draftWork?.cancel(); searchWork?.cancel(); weeklyTask?.cancel() }
     func show() {
+        if window?.isVisible == false, root.page == .statistics {
+            statisticsPending = false
+            root.dashboard?.reload()
+        }
         NSApp.setActivationPolicy(.regular)
         if let icon = DesignAssets.image("AppIcon", template: false) { NSApp.applicationIconImage = icon }
         showWindow(nil); window?.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
@@ -556,7 +562,22 @@ final class ManagementSummaryCell: NSTableCellView {
         root.stats.selected = root.page == .statistics
         for item in root.categoryItems { item.selected = item.category == selectedCategory }
     }
-    @objc private func changed() { reloadCounts(); if root.page == .library { refreshLibrary() } }
+    @objc private func refreshVisibleStatistics() {
+        guard root.page == .statistics else { return }
+        statisticsPending = window?.occlusionState.contains(.visible) != true
+        if !statisticsPending { root.dashboard?.reload() }
+    }
+    func windowDidChangeOcclusionState(_ notification: Notification) {
+        if statisticsPending, window?.occlusionState.contains(.visible) == true {
+            statisticsPending = false
+            if root.page == .statistics { root.dashboard?.reload() }
+        }
+    }
+    @objc private func changed() {
+        reloadCounts()
+        if root.page == .library { refreshLibrary() }
+        refreshVisibleStatistics()
+    }
     private func reloadCounts() {
         library.load(.categories) { [weak self] result in
             guard let self else { return }
@@ -577,13 +598,15 @@ final class ManagementSummaryCell: NSTableCellView {
         detailGeneration += 1
         let preserve = selectedEntry?.id
         let scrollY = preserveScroll ? root.libraryView.grid.scroll.contentView.bounds.minY : 0
-        selectedEntry = nil; root.libraryView.setEntry(nil); root.libraryView.setItems([], selecting: nil)
+        selectedEntry = nil; root.libraryView.setItems([], selecting: nil)
         root.title.stringValue = selectedCategory.flatMap { id in counts.first { $0.id == id }?.name } ?? "全部内容"
         root.subtitle.stringValue = "0 条内容  ·  \(counts.count) 个分类"
-        library.manage(category: selectedCategory, query: root.search.field.stringValue) { [weak self] result in
+        searchWork?.cancel()
+        searchWork = library.manage(category: selectedCategory, query: root.search.field.stringValue) { [weak self] result in
             guard let self, self.queryGeneration == generation, self.root.page == .library else {
                 DiagnosticLog.shared.write(.libraryLoadDiscarded, fields: .init(stage: "management-stale-query")); return
             }
+            self.searchWork = nil
             switch result {
             case .success(let values):
                 self.root.libraryView.setItems(values, selecting: preserve)
@@ -880,8 +903,13 @@ final class ManagementSummaryCell: NSTableCellView {
         selectedCategory = nil
         navigationGeneration += 1
         root.page = .statistics
-        if root.dashboard == nil { root.dashboard = UsageDashboard(library: library) }
-        root.dashboard?.category = selectedCategory; root.dashboard?.reload(); updateSidebar()
+        statisticsPending = false
+        if let dashboard = root.dashboard {
+            dashboard.category = selectedCategory
+        } else {
+            root.dashboard = UsageDashboard(library: library)
+        }
+        updateSidebar()
     }
     func showWeekly() {
         guard !isSaving else { return }

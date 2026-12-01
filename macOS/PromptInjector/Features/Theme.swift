@@ -140,7 +140,7 @@ class MaterialSurface: NSView {
     }
     func applyAccessibilityAppearance(reduceTransparency: Bool, increaseContrast: Bool) {
         material.isHidden = reduceTransparency
-        tint.layer?.backgroundColor = Theme.shell.cgColor
+        tint.layer?.backgroundColor = Theme.shell.withAlphaComponent(reduceTransparency ? 1 : 0.55).cgColor
         outline.layer?.borderColor = (increaseContrast ? Theme.hex(0x727272) : Theme.hex(0x3C3C3C)).cgColor
     }
     override func layout() {

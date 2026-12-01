@@ -95,6 +95,8 @@ Stage 3 改为客户端直连 DeepSeek：`PromptGenerating` / `DeepSeekClient` �
 
 每周精选只读取公开内容。客户端取 V2EX OpenAI／Claude 节点 Atom，按发布时刻限定上一完整周，以原帖 ID 去重。用独立的 OpenAI Keychain 项调用 Responses API，GPT-6.2 Sol 在同一请求中用 `web_search` 补充 Reddit／X，再按严格 JSON Schema 选择 0–3 条。搜索限域且每次最多六次工具调用。V2EX 引文逐字核对已取正文；公共搜索卡核对工具打开或引用的原帖链接和发布时间范围，X 另用帖子 ID 校验时间。Reddit 的时间及原文依赖工具读到的公开页面。
 
+周刊和统计用的分类目录只读取稳定 ID、名称和符号，按资料库顺序排列。内容库侧栏和浮窗分类列表单独读取条目数。
+
 每周精选刷新复用 PromptLibrary 的后台队列。伴随库 `weekly_digest` 原子认领每一期，成功发布完整一期或空期，失败继续显示上次存档。网络前置取材或缺凭证可在同一周再次进入后重试；认领后不自动重复模型请求。正式 Prompt、草稿和统计沿用原存储。删除新功能代码时旧版可忽略新增表，保留两库即可。
 
 EditorDraft 在原 JSON payload 增加可选 newCategoryName 与 candidate，旧草稿仍能解码。请求绑定 operationID、编辑器实例和快照；编辑、切页、取消、保存、关闭、退出使请求失效。只匹配当前请求的响应可存候选，采用候选是显式操作，原文和来源保持原样。原有手工编辑和候选一起存伴随库，退出继续排空队列。
@@ -128,3 +130,10 @@ ExperienceSession 的可选 manualPrompt 保存未进入审核的手贴内容，
 CategoryPopover 复用于正式编辑器和候选编辑器，使用 transient NSPopover、原生表格键盘和字段旁新建表单。同名名称直接选已有 ID；新名称暂存 EditorDraft，正式提交时由 writeDraft 事务去重并创建，失败不留下孤立分类。详情删除采用紧凑 NSAlert，安全操作默认焦点。
 
 ExperienceItem 新增可选 confirmed 和 suggestion，仅扩展伴随库 JSON，不改 schema。selected 只控制批量生成；candidate 代表生成／手贴结果；confirmed 代表人工确认，任何候选修改使其失效。已有 Prompt 的新生成结果存 suggestion，明确采用且快照匹配才替换。旧 JSON 缺少 confirmed 时继续待确认。审核集合保留空 Prompt，列表按稳定 ID 切换，字段验证阻止空值确认。saveExperiences 只提交 confirmed，事务内归档并写 remaining；当前 ID 有效则保留，已保存条目移除，分母来自剩余数组。
+
+
+## 本地统计的读取与刷新
+
+统计读取在仓储队列的一次 SQLite 读事务内完成，按事件当时的分类和标题计算。传给 AppKit 的结果包含排名、分类计数和每类最多 30 个趋势值。仓储复用最近一次结果前核对时段、分类目录、伴随库的 `data_version` 及本连接的写入计数。时间向前移动时，各旧分桶的最早事件仍在原桶内才沿用趋势。
+
+如果只新增了一条成功记录，仓储可按 SQLite rowid 读取刚提交的事件并更新排行。多次写入、外部更新、乱序事件或分桶边界发生实质变化时重新统计。历史数据与缓存处于同一读快照。正式内容和伴随库均沿用原有格式。

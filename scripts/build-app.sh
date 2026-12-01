@@ -1,8 +1,8 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-swift build -c debug
-bin_dir="$(swift build -c debug --show-bin-path)"
+swift build -c release
+bin_dir="$(swift build -c release --show-bin-path)"
 build_id="$(date -u +%Y%m%dT%H%M%SZ)"
 revision="$(git rev-parse --short=12 HEAD 2>/dev/null || printf 'unversioned')"
 source_fingerprint="$(

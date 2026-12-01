@@ -23,4 +23,27 @@ final class ManagementFilteringTests: XCTestCase {
         XCTAssertTrue(manager.root.subtitle.stringValue.hasPrefix("0 条"))
         manager.window?.orderOut(nil)
     }
+    @MainActor func testSupersededQueuedSearchesOnlyLoadTheFinalGrid() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let log = DiagnosticLog(directory: directory.appendingPathComponent("log"))
+        let repo = SQLitePromptRepository(url: directory.appendingPathComponent("library.sqlite3"), logger: log)
+        let gate = DispatchSemaphore(value: 0)
+        repo.didOpen = { _ in _ = gate.wait(timeout: .now() + 3) }
+        let library = PromptLibrary(repository: repo), manager = ManagementWindowController(library: library)
+        let seed = try XCTUnwrap(PromptSeed.entries().first)
+        for query in ["unused", "other", seed.title] {
+            manager.root.search.field.stringValue = query
+            manager.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification))
+        }
+        gate.signal()
+        await withCheckedContinuation { c in library.flush { c.resume() } }
+        XCTAssertEqual(manager.root.libraryView.presentation, .grid)
+        XCTAssertEqual(manager.root.libraryView.items.map(\.summary.id), [seed.id])
+        XCTAssertNil(manager.selectedEntry)
+        log.flush()
+        let lines = try String(contentsOf: log.directoryURL.appendingPathComponent("events.jsonl"), encoding: .utf8)
+        XCTAssertEqual(lines.split(separator: "\n").filter { $0.contains("\"stage\":\"management-list\"") }.count, 1)
+    }
+
 }

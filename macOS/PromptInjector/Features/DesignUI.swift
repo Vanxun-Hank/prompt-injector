@@ -112,25 +112,17 @@ final class ChoiceSegments: SurfaceView {
     }
 }
 
-final class TextDocument: FlippedView {
-    let text = NSTextView()
+@MainActor struct TextDocument {
+    let scroll = NSTextView.scrollableTextView()
+    var text: NSTextView { scroll.documentView as! NSTextView }
+
     init() {
-        super.init(frame: .zero)
+        scroll.drawsBackground = false
+        scroll.hasVerticalScroller = true
+        scroll.scrollerStyle = .overlay
         text.isEditable = false; text.isSelectable = true; text.drawsBackground = false
         text.textContainerInset = .zero; text.textContainer?.lineFragmentPadding = 0
-        text.textContainer?.widthTracksTextView = true; text.focusRingType = .none
-        text.isHorizontallyResizable = false
-        addSubview(text)
-    }
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-    func set(_ value: NSAttributedString, width: CGFloat) { text.textStorage?.setAttributedString(value); arrange(width: width) }
-    func arrange(width: CGFloat) {
-        let width = max(40, width)
-        text.frame = NSRect(x: 0, y: 0, width: width, height: 20)
-        text.textContainer?.containerSize = NSSize(width: width, height: .greatestFiniteMagnitude)
-        if let container = text.textContainer { text.layoutManager?.ensureLayout(for: container) }
-        let h = ceil(text.layoutManager?.usedRect(for: text.textContainer!).height ?? 20) + 4
-        text.frame.size.height = h; setFrameSize(NSSize(width: width, height: h))
+        text.focusRingType = .none
     }
 }
 

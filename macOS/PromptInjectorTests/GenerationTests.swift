@@ -92,7 +92,7 @@ final class GenerationTests: XCTestCase {
         XCTAssertEqual(try reopened.categories().count, 6)
         XCTAssertEqual(try reopened.entry(id: created.id, category: created.categoryID), restored)
         XCTAssertEqual(try reopened.editorDraft(), draft)
-        let summary = UsageSummary(records: try reopened.usage(since: nil))
+        let summary = try reopened.usage(since: nil)
         XCTAssertEqual(summary.total, 2); XCTAssertEqual(summary.categoryCounts[created.categoryID], 1)
         XCTAssertEqual(try reopened.entry(id: old.id, category: old.categoryID), old)
         XCTAssertEqual(try PromptCategory.normalizedName("Ａgent"), "Ａgent")

@@ -123,3 +123,11 @@
 | PI-030 | 原位编辑初次接入时，根视图在详情容器缩放前使用旧 bounds 布局，最小窗口右侧超出屏幕。改由详情容器更新 frame 后再布局其编辑器及底部动作。 | 修复前 management-inline-minimum 截图真实裁切；新原生检查同时验证 editor.frame == preview.bounds、转换到 root 的字段与按钮边界，不再仅检查子视图自身 bounds。 |
 | PI-031 | 生成时手改触发 cancel，同步 onChange 先读到旧候选并替换当前编辑器。先赋最新候选及确认状态再取消，保留同一编辑器和焦点。 | ManagementV7Tests.testEditingDuringGenerationKeepsActiveEditorAndRejectsLateResponse：真实控制器＋可控制迟到结果，断言编辑器 identity、最新手贴和无新建议。 |
 | PI-032 | 隐藏的 GeneratedPromptEditor 为零尺寸，CGRect.insetBy 大于尺寸返回无穷原点，AppKit 报 NSLayoutConstraint 超限。LLDB 在 _NSLayoutConstraintNumberExceedsLimit 的实际栈定位到该空态标签布局。 | 用有限原点和非负宽高代替 inset；最新完整 Swift／原生日志不再报此警告，inline候选采用与隐藏布局回归通过。调试器的截图失败不作原生验收。 |
+
+## 每周精选版的浮窗与本地阅读 · 2026-12-01
+
+| 根因 | 修复和回归入口 |
+| --- | --- |
+| 深色实底盖住了浮窗的 behind-window 材质 | 普通模式使用 55% 不透明度的中性遮罩。「减少透明度」仍使用实底。`NavigationTests.testLauncherTintAllowsBackdropUntilTransparencyIsReduced` 在 `997ed46` 的普通和增强对比度模式下均先失败 |
+| 查看短 Prompt 也会排版隐藏的长原文。V7 长文预览在显示首屏前强制排完整篇 | 浮窗只排当前分段，管理阅读和工作台原文使用原生可滚动文本视图。`testDetailFormatsOnlyTheVisibleSegmentAndReloadsEdits` 在基线先失败。`testLongReadingDocumentCanScrollToEndAndReflowAtMinimumWidth` 检查长文末尾、全选和缩放 |
+| 网格搜索只丢弃迟到的 UI 结果，串行队列仍执行已经过期的查询 | 取消尚未开始的搜索，已经开始的查询继续受代次检查约束。`ManagementFilteringTests.testSupersededQueuedSearchesOnlyLoadTheFinalGrid` 核对查询日志与最后的网格内容 |

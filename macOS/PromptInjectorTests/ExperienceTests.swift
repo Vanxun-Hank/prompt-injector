@@ -172,7 +172,7 @@ final class ExperienceTests: XCTestCase {
         XCTAssertEqual(saved.count, 2); XCTAssertEqual(saved[0].categoryID, saved[1].categoryID)
         let reopened = SQLitePromptRepository(url: dir.appendingPathComponent("library.sqlite3"))
         XCTAssertEqual(try reopened.categories().count, 6); XCTAssertNil(try reopened.experienceDraft())
-        XCTAssertEqual(try reopened.editorDraft()?.entry, legacy); XCTAssertEqual(try reopened.usage(since: nil).count, 1)
+        XCTAssertEqual(try reopened.editorDraft()?.entry, legacy); XCTAssertEqual(try reopened.usage(since: nil).total, 1)
         for (value, item) in zip(saved, s.items) {
             XCTAssertEqual(try reopened.entry(id: value.id, category: value.categoryID), value)
             XCTAssertEqual(value.originalExperience, item.original); XCTAssertEqual(value.source, s.source); XCTAssertEqual(value.id, item.id)
@@ -238,7 +238,7 @@ final class ExperienceTests: XCTestCase {
         try repo.deleteEntry(edited)
         let reopened = SQLitePromptRepository(url: dir.appendingPathComponent("library.sqlite3"))
         XCTAssertNil(try reopened.entry(id: edited.id, category: edited.categoryID)); XCTAssertEqual(try reopened.categories().count, 5)
-        XCTAssertEqual(try reopened.usage(since: nil).first?.title, original.title)
+        XCTAssertEqual(try reopened.usage(since: nil).ranks.first?.title, original.title)
     }
     @MainActor private func until(_ condition: () -> Bool) async throws {
         for _ in 0..<300 { if condition() { return }; try await Task.sleep(nanoseconds: 10_000_000) }

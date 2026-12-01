@@ -67,21 +67,31 @@ final class DetailDocument: NSView {
         heading.textStorage?.setAttributedString(Theme.body(entry.title, size: 18, lineHeight: 26, weight: .medium))
         heading.toolTip = entry.title
         for (index, text) in [entry.originalExperience, entry.source, entry.explanation, entry.prompt].enumerated() {
-            sections[index].1.textStorage?.setAttributedString(body(text, size: 13, fencedCode: index == 3))
             let hidden = text.isEmpty || (segments.selectedIndex == 0 ? index != 3 : index == 3)
+            let view = sections[index].1
+            if hidden {
+                if !view.string.isEmpty { view.string = "" }
+            } else {
+                view.textStorage?.setAttributedString(body(text, size: 13, fencedCode: index == 3))
+            }
             sections[index].0.isHidden = hidden || index == 3
             sections[index].1.isHidden = hidden
         }
         arrange(width: frame.width)
     }
     private func body(_ text: String, size: CGFloat, weight: NSFont.Weight = .regular, color: NSColor = Theme.text, fencedCode: Bool = false) -> NSAttributedString {
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.minimumLineHeight = 22; paragraph.maximumLineHeight = 22; paragraph.lineBreakMode = .byCharWrapping
+        let plain: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: size, weight: weight), .foregroundColor: color, .paragraphStyle: paragraph]
+        guard fencedCode, text.contains("```") else { return NSAttributedString(string: text, attributes: plain) }
+        var codeStyle = plain
+        codeStyle[.font] = NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
+        codeStyle[.backgroundColor] = NSColor(white: 1, alpha: 0.06)
         let output = NSMutableAttributedString(string: "")
         var code = false
         for line in text.components(separatedBy: "\n") {
-            if fencedCode && line.trimmingCharacters(in: .whitespaces).hasPrefix("```") { code.toggle(); continue }
-            let p = NSMutableParagraphStyle(); p.minimumLineHeight = 22; p.maximumLineHeight = 22; p.lineBreakMode = .byCharWrapping
-            var attributes: [NSAttributedString.Key: Any] = [.font: code ? NSFont.monospacedSystemFont(ofSize: 13, weight: .regular) : NSFont.systemFont(ofSize: size, weight: weight), .foregroundColor: color, .paragraphStyle: p]
-            if code { attributes[.backgroundColor] = NSColor(white: 1, alpha: 0.06) }
+            if line.trimmingCharacters(in: .whitespaces).hasPrefix("```") { code.toggle(); continue }
+            let attributes = code ? codeStyle : plain
             output.append(NSAttributedString(string: line + "\n", attributes: attributes))
         }
         if output.length > 0 { output.deleteCharacters(in: NSRange(location: output.length - 1, length: 1)) }

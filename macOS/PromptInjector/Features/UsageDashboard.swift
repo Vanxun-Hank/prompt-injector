@@ -1,43 +1,13 @@
 import AppKit
 
-struct UsageRank {
-    let id: String, title: String
-    let copies: Int, insertions: Int
-    let last: Date
-    var total: Int { copies + insertions }
-}
-
-struct UsageSummary {
-    let records: [UsageRecord]
-    var total: Int { records.count }
-    var copies: Int { records.filter { $0.kind == .copy }.count }
-    var insertions: Int { total - copies }
-    var promptCount: Int { Set(records.map(\.promptID)).count }
-    var categoryCounts: [String: Int] { Dictionary(grouping: records, by: \.categoryID).mapValues(\.count) }
-    var ranks: [UsageRank] {
-        Dictionary(grouping: records, by: \.promptID).compactMap { id, values in
-            guard let last = values.max(by: { $0.date < $1.date }) else { return nil }
-            return UsageRank(id: id, title: last.title, copies: values.filter { $0.kind == .copy }.count, insertions: values.filter { $0.kind == .insert }.count, last: last.date)
-        }.sorted { $0.total == $1.total ? $0.id < $1.id : $0.total > $1.total }
-    }
-}
-
 final class UsageChart: FlippedView {
-    var categories: [PromptCategory] = [] { didSet { needsDisplay = true } }
+    var summary = UsageSummary() { didSet { needsDisplay = true } }
+    var categories: [PromptCategory] { summary.categories }
     var legendRows: Int { max(1, (categories.count + 3) / 4) }
-    var records: [UsageRecord] = [] { didSet { needsDisplay = true } }
-    var start = Calendar.current.startOfDay(for: Date()) { didSet { needsDisplay = true } }
-    var end = Date() { didSet { needsDisplay = true } }
     override func draw(_ dirtyRect: NSRect) {
         let left: CGFloat = 36, right = bounds.width - 6, top: CGFloat = 20, baseline: CGFloat = 148
-        let span = max(1, end.timeIntervalSince(start))
-        let days = max(1, Int(ceil(span / 86400))), buckets = max(2, min(30, days))
-        var series = Array(repeating: Array(repeating: 0.0, count: buckets), count: categories.count)
-        for record in records {
-            guard let cat = categories.firstIndex(where: { $0.id == record.categoryID }) else { continue }
-            let index = min(buckets - 1, max(0, Int(record.date.timeIntervalSince(start) / span * Double(buckets))))
-            series[cat][index] += 1
-        }
+        let start = summary.start, span = max(1, summary.end.timeIntervalSince(start))
+        let series = summary.series, buckets = summary.bucketCount
         let peak = max(4, (0..<buckets).map { i in series.reduce(0) { $0 + $1[i] } }.max() ?? 4)
         let attrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 10), .foregroundColor: Theme.tertiary]
         for i in 0...3 {
@@ -63,21 +33,21 @@ final class UsageChart: FlippedView {
             let line = NSBezierPath(); append(upper, to: line, move: true)
             Theme.categoryColor(category.id, in: categories).withAlphaComponent(0.85).setStroke(); line.lineWidth = 1.2; line.stroke()
         }
-        let formatter = DateFormatter(); formatter.dateFormat = days == 1 ? "HH:mm" : "MM.dd"
+        let formatter = DateFormatter(); formatter.dateFormat = span <= 86400 ? "HH:mm" : "MM.dd"
         for i in 0...5 {
             let date = start.addingTimeInterval(span * Double(i) / 5)
             let value = formatter.string(from: date) as NSString
             let x = left + CGFloat(i) / 5 * (right - left)
             value.draw(at: NSPoint(x: min(right - 28, x), y: 160), withAttributes: attrs)
         }
-        let counts = UsageSummary(records: records).categoryCounts
+        let counts = summary.categoryCounts
         for (i, category) in categories.enumerated() {
             let x = left + CGFloat(i % 4) * (right - left) / 4
             let y = CGFloat(i / 4) * 26
             DesignAssets.categoryDot(category.id, in: categories).draw(in: NSRect(x: x - 10, y: 184 + y, width: 27, height: 27), from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
             Theme.drawLine("\(category.name) · \(counts[category.id] ?? 0)", font: .systemFont(ofSize: 10), color: Theme.tertiary, in: NSRect(x: x + 12, y: 187.5 + y, width: (right - left) / 4 - 16, height: 20))
         }
-        if records.isEmpty {
+        if summary.total == 0 {
             let empty = "暂无使用记录" as NSString
             empty.draw(at: NSPoint(x: max(left, (bounds.width - empty.size(withAttributes: attrs).width) / 2), y: 82), withAttributes: attrs)
         }
@@ -85,8 +55,8 @@ final class UsageChart: FlippedView {
 }
 
 final class CategoryDistribution: FlippedView {
-    var categories: [PromptCategory] = [] { didSet { needsDisplay = true } }
-    var summary = UsageSummary(records: []) { didSet { needsDisplay = true } }
+    var categories: [PromptCategory] { summary.categories }
+    var summary = UsageSummary() { didSet { needsDisplay = true } }
     override func draw(_ dirtyRect: NSRect) {
         for (i, category) in categories.enumerated() {
             let y = CGFloat(i) * 48
@@ -128,8 +98,16 @@ final class UsageTableCell: NSTableCellView {
     private let distribution = CategoryDistribution()
     let table = NSTableView(), tableScroll = NSScrollView()
     private let footer = Theme.label(size: 11, color: Theme.tertiary)
-    private var ranks: [UsageRank] = [], generation = 0
-    private(set) var currentSummary = UsageSummary(records: [])
+    private var ranks: [UsageRank] { currentSummary.ranks }
+    private var generation = 0
+    private let lastUsedDate: DateFormatter = {
+        let format = DateFormatter()
+        format.locale = .autoupdatingCurrent
+        format.timeZone = .autoupdatingCurrent
+        format.dateFormat = "M月d日"
+        return format
+    }()
+    private(set) var currentSummary = UsageSummary()
     var category: String? { didSet { reload() } }
     init(library: PromptLibrary) {
         self.library = library; super.init(frame: .zero)
@@ -151,36 +129,31 @@ final class UsageTableCell: NSTableCellView {
         table.columnAutoresizingStyle = .noColumnAutoresizing
         table.intercellSpacing = .zero
         tableScroll.drawsBackground = false; tableScroll.hasVerticalScroller = true; tableScroll.scrollerStyle = .overlay; tableScroll.documentView = table
-        NotificationCenter.default.addObserver(self, selector: #selector(usageChanged), name: .promptUsageChanged, object: library)
-        NotificationCenter.default.addObserver(self, selector: #selector(usageChanged), name: .promptLibraryChanged, object: library)
         reload()
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-    deinit { NotificationCenter.default.removeObserver(self) }
-    @objc private func usageChanged() { reload() }
     func reload() {
         generation += 1; let token = generation, now = Date(), selectedCategory = category
         let days = [7, 30, 90, 0][range.selectedIndex]
         let start = days == 0 ? nil : Calendar.current.date(byAdding: .day, value: 1 - days, to: Calendar.current.startOfDay(for: now))
-        library.load(.categories) { [weak self] result in
-            guard let self, self.generation == token else { return }
-            guard case .success(.categories(let categories)) = result else { self.footer.stringValue = "无法读取分类，请重试。"; return }
-            self.chart.categories = categories; self.distribution.categories = categories
-            self.loadUsage(since: start, now: now, selectedCategory: selectedCategory, token: token)
-        }
-    }
-    private func loadUsage(since start: Date?, now: Date, selectedCategory: String?, token: Int) {
-        library.usage(since: start) { [weak self] result in
+        library.usage(since: start, category: selectedCategory, end: now) { [weak self] result in
             guard let self, self.generation == token else { return }
             switch result {
             case .failure(let error): self.footer.stringValue = error.localizedDescription; self.needsLayout = true
-            case .success(let records):
-                let filtered = records.filter { selectedCategory == nil || $0.categoryID == selectedCategory }
-                let summary = UsageSummary(records: filtered)
+            case .success(let summary):
+                let categoriesChanged = self.currentSummary.categories.count != summary.categories.count
+                let wasFooterEmpty = self.footer.stringValue.isEmpty
+                let previousRanks = self.ranks
                 self.currentSummary = summary
-                self.ranks = summary.ranks; self.table.reloadData(); self.distribution.summary = summary
-                let from = start ?? filtered.first.map { Calendar.current.startOfDay(for: $0.date) } ?? Calendar.current.date(byAdding: .day, value: -29, to: now)!
-                self.chart.start = from; self.chart.end = now; self.chart.records = filtered
+                if previousRanks.count != self.ranks.count {
+                    self.table.reloadData()
+                } else if previousRanks != self.ranks {
+                    let changed = IndexSet(self.ranks.indices.filter { previousRanks[$0] != self.ranks[$0] })
+                    self.table.reloadData(forRowIndexes: changed, columnIndexes: IndexSet(self.table.tableColumns.indices))
+                }
+                self.distribution.summary = summary
+                let from = summary.start
+                self.chart.summary = summary
                 let f = DateFormatter(); f.dateFormat = "yyyy.MM.dd"
                 self.dateLabel.stringValue = f.string(from: from) + " — " + f.string(from: now)
                 self.heading.stringValue = selectedCategory.map { "使用统计 · " + Theme.categoryName($0, in: self.chart.categories) } ?? "使用统计"
@@ -194,19 +167,23 @@ final class UsageTableCell: NSTableCellView {
                 self.footer.stringValue = self.library.lastUsageRecordingFailed
                     ? "复制／插入已完成，但使用记录未保存。"
                     : ""
-                self.needsLayout = true
+                if categoriesChanged || wasFooterEmpty != self.footer.stringValue.isEmpty { self.needsLayout = true }
             }
         }
     }
     func numberOfRows(in tableView: NSTableView) -> Int { ranks.count }
     func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? { PromptRow() }
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
-        guard ranks.indices.contains(row) else { return nil }; let rank = ranks[row], cell = UsageTableCell(), field = cell.textField!
+        guard ranks.indices.contains(row) else { return nil }
+        let id = NSUserInterfaceItemIdentifier("usage-value")
+        let cell = tableView.makeView(withIdentifier: id, owner: self) as? UsageTableCell ?? UsageTableCell()
+        cell.identifier = id
+        let rank = ranks[row], field = cell.textField!
         switch tableColumn?.identifier.rawValue {
         case "total": field.stringValue = String(rank.total)
         case "insert": field.stringValue = String(rank.insertions)
         case "copy": field.stringValue = String(rank.copies)
-        case "last": let f = DateFormatter(); f.dateFormat = "M月d日"; field.stringValue = f.string(from: rank.last)
+        case "last": field.stringValue = lastUsedDate.string(from: rank.last)
         default: field.stringValue = "\(row + 1)  " + rank.title
         }
         cell.toolTip = rank.title; return cell

@@ -128,6 +128,8 @@ protocol ExperienceServing {
 }
 
 enum SourceLink {
+    static let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
+
     static func articleText(_ markdown: String, url: URL) -> String {
         guard platform(url.absoluteString).name == "X" else { return markdown }
         let lines = markdown.components(separatedBy: .newlines)
@@ -156,7 +158,7 @@ enum SourceLink {
         return url
     }
     static func inSource(_ source: String) -> URL? {
-        let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
+        guard !source.isEmpty else { return nil }
         return detector?.matches(in: source, range: NSRange(source.startIndex..., in: source)).compactMap { $0.url }.first.flatMap { url($0.absoluteString) }
     }
     static func platform(_ source: String) -> (name: String, asset: String?) {
