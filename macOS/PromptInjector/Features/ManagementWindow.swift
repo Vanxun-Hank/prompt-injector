@@ -63,12 +63,14 @@ final class SearchBox: SurfaceView {
 }
 
 @MainActor final class ManagementRoot: FlippedView {
-    enum Page { case library, editor, statistics, experience }
+    enum Page { case library, editor, statistics, experience, weekly }
     var page: Page = .library { didSet { if oldValue != page { PageTransition.fade(self, duration: page == .library ? 0.14 : 0.18) }; needsLayout = true } }
     let sidebar = SurfaceView(color: Theme.shell, radius: 0, border: nil)
     let logo = LogoView(frame: .zero)
     let brand = Theme.label("Prompt Injector", size: 15, weight: .semibold)
     let all = SidebarItem("全部内容", asset: "Grid"), stats = SidebarItem("使用统计", asset: "Chart")
+    let weekly = SidebarItem("每周精选", asset: "WeeklyDigest")
+    let weeklyView = WeeklyPicksView(frame: .zero)
     let categoryLabel = Theme.label("分类", size: 11, color: Theme.tertiary)
     private(set) var categoryItems: [SidebarItem] = []
     private let categoryScroll = NSScrollView(), categoryBody = FlippedView()
@@ -115,8 +117,8 @@ final class SearchBox: SurfaceView {
     let footer = Theme.label(size: 11, color: Theme.tertiary)
     override init(frame: NSRect) {
         super.init(frame: frame); wantsLayer = true; layer?.backgroundColor = Theme.canvas.cgColor; layer?.cornerRadius = 20; layer?.masksToBounds = true
-        [sidebar, title, subtitle, band, libraryView, footer, backButton].forEach(addSubview)
-        [logo, brand, all, stats, sidebarRule, categoryLabel, lowerRule, shortcut].forEach(sidebar.addSubview)
+        [sidebar, title, subtitle, band, libraryView, weeklyView, footer, backButton].forEach(addSubview)
+        [logo, brand, all, weekly, stats, sidebarRule, categoryLabel, lowerRule, shortcut].forEach(sidebar.addSubview)
         sidebar.addSubview(categoryScroll); categoryScroll.drawsBackground = false
         categoryScroll.hasVerticalScroller = true; categoryScroll.scrollerStyle = .overlay; categoryScroll.documentView = categoryBody
         [search, newButton, gridButton, listButton, statusDot, statusLabel, requiredLabel, cancelButton, saveButton].forEach(band.addSubview)
@@ -134,11 +136,12 @@ final class SearchBox: SurfaceView {
         sidebar.frame = NSRect(x: 0, y: 0, width: 216, height: h)
         logo.frame = NSRect(x: 20, y: 40, width: 32, height: 32)
         Theme.placeLine(brand, in: NSRect(x: 62, y: 40, width: 140, height: 32))
-        all.frame = NSRect(x: 20, y: 90, width: 176, height: 40); stats.frame = NSRect(x: 20, y: 140, width: 176, height: 40)
-        sidebarRule.frame = NSRect(x: 20, y: 190, width: 176, height: 1); categoryLabel.frame = NSRect(x: 20, y: 201, width: 176, height: 18)
-        categoryScroll.frame = NSRect(x: 10, y: 229, width: 196, height: max(0, h - 301))
-        categoryBody.frame = NSRect(x: 0, y: 0, width: 196, height: CGFloat(categoryItems.count) * 54)
-        for (i, item) in categoryItems.enumerated() { item.frame = NSRect(x: 10, y: CGFloat(i) * 54, width: 176, height: 44) }
+        all.frame = NSRect(x: 20, y: 90, width: 176, height: 40); weekly.frame = NSRect(x: 20, y: 138, width: 176, height: 40)
+        stats.frame = NSRect(x: 20, y: 186, width: 176, height: 40)
+        sidebarRule.frame = NSRect(x: 20, y: 235, width: 176, height: 1); categoryLabel.frame = NSRect(x: 20, y: 247, width: 176, height: 18)
+        categoryScroll.frame = NSRect(x: 10, y: 273, width: 196, height: max(0, h - 345))
+        categoryBody.frame = NSRect(x: 0, y: 0, width: 196, height: CGFloat(categoryItems.count) * 49)
+        for (i, item) in categoryItems.enumerated() { item.frame = NSRect(x: 10, y: CGFloat(i) * 49, width: 176, height: 44) }
         lowerRule.frame = NSRect(x: 20, y: h - 60, width: 176, height: 1)
         shortcut.frame = NSRect(x: 20, y: h - 43, width: 176, height: 18)
         title.frame = NSRect(x: 248, y: 32, width: main, height: 36); subtitle.frame = NSRect(x: 248, y: 70, width: main, height: 18)
@@ -154,8 +157,10 @@ final class SearchBox: SurfaceView {
         editor?.frame = libraryView.frame
         dashboard?.frame = NSRect(x: 216, y: 0, width: w - 216, height: h)
         footer.frame = NSRect(x: 248, y: h - 52, width: main, height: 20)
-        let editing = page == .editor, statistics = page == .statistics
-        [title, subtitle, band, footer].forEach { $0.isHidden = statistics }
+        let editing = page == .editor, statistics = page == .statistics, readingWeekly = page == .weekly
+        [title, subtitle, band, footer].forEach { $0.isHidden = statistics || readingWeekly }
+        weeklyView.isHidden = !readingWeekly
+        weeklyView.frame = NSRect(x: 248, y: 0, width: main, height: h)
         [search, newButton].forEach { $0.isHidden = editing }
         [statusDot, statusLabel, requiredLabel, cancelButton, saveButton].forEach { $0.isHidden = !editing }
         if page == .library {
@@ -395,6 +400,8 @@ final class ManagementSummaryCell: NSTableCellView {
     private var afterSave: (() -> Void)?
     private let generator: PromptGenerating
     private let experienceService: ExperienceServing
+    private let weeklyRefresh: WeeklyDigestRefresh
+    private var weeklyTask: Task<Void, Never>?
     private(set) var experience: ExperienceController?
     private var reviewID: String?
     private var generationTask: Task<Void, Never>?
@@ -445,8 +452,10 @@ final class ManagementSummaryCell: NSTableCellView {
         }
     }
     var needsTerminationSave: Bool { isSaving || root.editor?.hasChanges == true || experience != nil }
-    init(library: PromptLibrary, generator: PromptGenerating = DeepSeekClient(), experienceService: ExperienceServing = DeepSeekClient()) {
+    init(library: PromptLibrary, generator: PromptGenerating = DeepSeekClient(), experienceService: ExperienceServing = DeepSeekClient(),
+         weeklyRefresh: WeeklyDigestRefresh = WeeklyDigestRefresh()) {
         self.library = library; self.generator = generator; self.experienceService = experienceService
+        self.weeklyRefresh = weeklyRefresh
         let window = ManagementWindow(contentRect: NSRect(x: 0, y: 0, width: 1440, height: 960), styleMask: [.titled, .fullSizeContentView, .resizable, .closable, .miniaturizable], backing: .buffered, defer: false)
         window.title = "Prompt Injector · 内容管理"; window.identifier = .init("PromptInjector.Management")
         window.titlebarAppearsTransparent = true; window.titleVisibility = .hidden
@@ -462,6 +471,7 @@ final class ManagementSummaryCell: NSTableCellView {
             window.setFrameOrigin(NSPoint(x: visible.midX - window.frame.width / 2, y: visible.midY - window.frame.height / 2))
         }
         root.all.onPress = { [weak self] in self?.showLibrary(category: nil) }
+        root.weekly.onPress = { [weak self] in self?.showWeekly() }
         root.stats.onPress = { [weak self] in self?.showStatistics() }
         root.newButton.onPress = { [weak self] in self?.newExperience() }
         root.gridButton.onPress = { [weak self] in self?.root.libraryView.presentation = .grid }
@@ -490,12 +500,13 @@ final class ManagementSummaryCell: NSTableCellView {
         reloadCounts(); showLibrary(category: nil)
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-    deinit { NotificationCenter.default.removeObserver(self); draftWork?.cancel() }
+    deinit { NotificationCenter.default.removeObserver(self); draftWork?.cancel(); weeklyTask?.cancel() }
     func show() {
         NSApp.setActivationPolicy(.regular)
         if let icon = DesignAssets.image("AppIcon", template: false) { NSApp.applicationIconImage = icon }
         showWindow(nil); window?.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
         if root.page == .library, root.libraryView.presentation == .grid { root.libraryView.grid.focus() }
+        if root.page == .weekly { refreshWeekly() }
     }
     func windowWillEnterFullScreen(_ notification: Notification) { fullScreenTransition = true }
     func windowWillExitFullScreen(_ notification: Notification) { fullScreenTransition = true }
@@ -540,7 +551,8 @@ final class ManagementSummaryCell: NSTableCellView {
         updateSidebar(); refreshLibrary(preserveScroll: false)
     }
     private func updateSidebar() {
-        root.all.selected = root.page != .statistics && selectedCategory == nil
+        root.all.selected = root.page != .statistics && root.page != .weekly && selectedCategory == nil
+        root.weekly.selected = root.page == .weekly
         root.stats.selected = root.page == .statistics
         for item in root.categoryItems { item.selected = item.category == selectedCategory }
     }
@@ -870,6 +882,61 @@ final class ManagementSummaryCell: NSTableCellView {
         root.page = .statistics
         if root.dashboard == nil { root.dashboard = UsageDashboard(library: library) }
         root.dashboard?.category = selectedCategory; root.dashboard?.reload(); updateSidebar()
+    }
+    func showWeekly() {
+        guard !isSaving else { return }
+        if experience != nil { finishExperience { [weak self] in self?.showWeekly() }; return }
+        cancelGeneration()
+        if root.page == .editor, root.editor?.hasChanges == true {
+            persistDraft { [weak self] success in
+                guard success, let self else { return }
+                self.root.editor = nil
+                self.showWeekly()
+            }
+            return
+        }
+        selectedCategory = nil
+        navigationGeneration += 1
+        root.page = .weekly
+        updateSidebar()
+        refreshWeekly()
+    }
+
+    private func refreshWeekly() {
+        guard weeklyTask == nil else { return }
+        let period = WeeklyPeriod.previous(to: Date())
+        let view = root.weeklyView
+        weeklyTask = Task { [weak self, library, weeklyRefresh] in
+            defer { self?.weeklyTask = nil }
+            @MainActor func status(_ text: String) {
+                view.status.stringValue = text
+                view.needsLayout = true
+            }
+            do {
+                let state = try await library.weeklyDigestState()
+                let categories = try await library.weeklyCategories()
+                view.display(state.issue, categories: categories)
+                if state.issue?.period.id == period.id {
+                    status(state.issue?.cards.isEmpty == true ? "本期暂无精选" : "")
+                    return
+                }
+                if let attempted = state.attemptedPeriod, attempted >= period.id {
+                    status("本期未能更新")
+                    return
+                }
+                status("正在整理本期精选…")
+                if let issue = try await weeklyRefresh.update(period: period, library: library) {
+                    view.display(issue, categories: categories)
+                    status(issue.cards.isEmpty ? "本期暂无精选" : "")
+                } else {
+                    let latest = try await library.weeklyDigestState()
+                    view.display(latest.issue, categories: categories)
+                    status(latest.issue?.period.id == period.id ? (latest.issue?.cards.isEmpty == true ? "本期暂无精选" : "") : "本期未能更新")
+                }
+            } catch {
+                if !Task.isCancelled { status(error.localizedDescription) }
+            }
+        }
     }
     func prepareForTermination(_ completion: @escaping (Bool) -> Void) {
         if let experience {

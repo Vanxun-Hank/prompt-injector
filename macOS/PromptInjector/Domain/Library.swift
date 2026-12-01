@@ -162,6 +162,22 @@ final class PromptLibrary {
         }
     }
     func flush(completion: @escaping () -> Void) { queue.async { DispatchQueue.main.async(execute: completion) } }
+    private func weekly<T>(_ operation: @escaping (WeeklyDigestRepository) throws -> T) async throws -> T {
+        try await withCheckedThrowingContinuation { continuation in
+            managed({ repository in
+                guard let repository = repository as? WeeklyDigestRepository else { throw LibraryFailure.readOnly }
+                return try operation(repository)
+            }, completion: { continuation.resume(with: $0) })
+        }
+    }
+    func weeklyDigestState() async throws -> WeeklyDigestState { try await weekly { try $0.weeklyDigestState() } }
+    func claimWeeklyDigest(_ period: WeeklyPeriod) async throws -> Bool { try await weekly { try $0.claimWeeklyDigest(period) } }
+    func publishWeeklyDigest(_ issue: WeeklyIssue) async throws { try await weekly { try $0.publishWeeklyDigest(issue) } }
+    func weeklyCategories() async throws -> [PromptCategory] {
+        try await withCheckedThrowingContinuation { continuation in
+            managed({ try $0.categories() }, completion: { continuation.resume(with: $0) })
+        }
+    }
     private func experience<T>(_ operation: @escaping (ExperienceRepository) throws -> T) async throws -> T {
         try await withCheckedThrowingContinuation { continuation in
             managed({ repository in

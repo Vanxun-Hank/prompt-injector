@@ -57,6 +57,9 @@ REQUIRED_BEHAVIOR = {
     'workbench/removal-selects-adjacent', 'workbench/remove-last-empties-detail', 'workbench/continue-from-empty', 'workbench/continue-after-save',
     'workbench/removed-clears-old-save-count',
     'workbench/reopen-pending-addition', 'workbench/reopened-partial-save-keeps-sources',
+    'weekly/assets-load', 'weekly/sidebar-loads-cached-issue', 'weekly/source-opens-exact-post', 'weekly/returns-to-library',
+    'weekly/1-cards-default', 'weekly/1-cards-minimum', 'weekly/2-cards-default', 'weekly/2-cards-minimum',
+    'weekly/3-cards-default', 'weekly/3-cards-minimum', 'weekly/scroll-round-trip-default', 'weekly/scroll-round-trip-minimum',
 }
 
 REQUIRED_CAPTURES = {'capture/' + name for name in (
@@ -75,6 +78,8 @@ REQUIRED_CAPTURES = {'capture/' + name for name in (
     'experience-review-minimum', 'experience-original', 'workbench-complete',
     'experience-manual', 'experience-manual-minimum', 'workbench-addition-minimum',
     'v7-partial-1', 'v7-partial-5', 'v7-partial-20',
+    'weekly-1-default', 'weekly-1-minimum', 'weekly-2-default', 'weekly-2-minimum',
+    'weekly-3-default', 'weekly-3-minimum',
 )}
 
 

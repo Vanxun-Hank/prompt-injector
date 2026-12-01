@@ -23,6 +23,7 @@ import Carbon
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
         DiagnosticLog.shared.write(.appStarted)
+        if CommandLine.arguments.contains("--verify-weekly-live") { runWeeklyLiveVerification(); return }
         if CommandLine.arguments.contains("--apply-experiment-review") { applyExperienceReview(); return }
         if CommandLine.arguments.contains("--experiment-experiences") { runExperienceExperiment(); return }
         if CommandLine.arguments.contains("--verify-experience") { runExperienceVerification(); return }
@@ -89,6 +90,61 @@ import Carbon
         management?.show()
     }
     @objc private func openStatistics() { openManagement(); management?.showStatistics() }
+    @objc private func importWeeklyOpenAIKey() {
+        Task {
+            let result = await Task.detached {
+                Result {
+                    try OpenAIWeeklyKeychain.prepareSetupFile()
+                    let size = try OpenAIWeeklyKeychain.setupFile.resourceValues(forKeys: [.fileSizeKey]).fileSize
+                    guard size != 0 else { return false }
+                    try OpenAIWeeklyKeychain.importSetupFile()
+                    return true
+                }
+            }.value
+            switch result {
+            case .success(true):
+                openManagement(); management?.showWeekly()
+            case .success(false):
+                NSWorkspace.shared.activateFileViewerSelecting([OpenAIWeeklyKeychain.setupFile])
+            case .failure(let error):
+                let alert = NSAlert()
+                alert.messageText = "无法导入 OpenAI API key"
+                alert.informativeText = error.localizedDescription
+                alert.runModal()
+            }
+        }
+    }
+
+    private func runWeeklyLiveVerification() {
+        Task {
+            let directory = FileManager.default.temporaryDirectory.appendingPathComponent("PromptInjector-Weekly-" + UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let library = PromptLibrary(repository: SQLitePromptRepository(url: directory.appendingPathComponent("library.sqlite3")))
+            let period = WeeklyPeriod.previous(to: Date())
+            do {
+                if CommandLine.arguments.contains("--import-openai-setup-key") {
+                    try await Task.detached { try OpenAIWeeklyKeychain.importSetupFile() }.value
+                }
+                let candidates = WeeklyCandidate.shortlist(try await V2EXWeeklySource().collect(), in: period)
+                guard !candidates.isEmpty else { throw WeeklyDigestFailure.unreadableFeed }
+                print("weekly candidates period=\(period.id) source=V2EX count=\(candidates.count)")
+                let issue = try await WeeklyDigestRefresh(source: StaticWeeklySource(posts: candidates)).update(period: period, library: library)
+                let stored = try await library.weeklyDigestState()
+                guard let issue, stored.issue == issue else { throw WeeklyDigestFailure.staleIssue }
+                print("weekly live period=\(period.id) source=V2EX candidates=\(candidates.count) model=\(OpenAIWeeklyClient.model) cards=\(issue.cards.count) persisted=true")
+                let preview = issue.cards.map { card in
+                    ["platform": card.platform, "title": card.title, "summary": card.summary,
+                     "action": card.action, "url": card.url.absoluteString]
+                }
+                let encoded = try JSONEncoder().encode(preview)
+                print("weekly preview " + String(decoding: encoded, as: UTF8.self))
+                NSApp.terminate(nil)
+            } catch {
+                fputs("weekly live failed: \(error.localizedDescription)\n", stderr)
+                Darwin.exit(1)
+            }
+        }
+    }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         if terminationReady { return .terminateNow }
         if terminationInProgress { return .terminateCancel }
@@ -127,6 +183,8 @@ import Carbon
         manage.target = self; menu.addItem(manage)
         let statistics = NSMenuItem(title: "使用统计", action: #selector(openStatistics), keyEquivalent: "")
         statistics.target = self; menu.addItem(statistics)
+        let openAI = NSMenuItem(title: "导入 OpenAI API key…", action: #selector(importWeeklyOpenAIKey), keyEquivalent: "")
+        openAI.target = self; menu.addItem(openAI)
         menu.addItem(.separator())
         let shortcuts = NSMenu(title: "唤醒快捷键")
         for (index, option) in shortcutOptions.enumerated() {

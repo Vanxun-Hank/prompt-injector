@@ -77,6 +77,50 @@ extension SQLitePromptRepository: ExperienceRepository {
 }
 
 /// Confined to PromptLibrary's serial queue; tests may use it serially directly.
+extension SQLitePromptRepository: WeeklyDigestRepository {
+    func weeklyDigestState() throws -> WeeklyDigestState {
+        try attachWeeklyDigest()
+        return try rows("SELECT attempted, issue FROM activity.weekly_digest WHERE slot=1") { row in
+            let payload = self.text(row, 1)
+            let issue = payload.isEmpty ? nil : try JSONDecoder().decode(WeeklyIssue.self, from: Data(payload.utf8))
+            return WeeklyDigestState(issue: issue, attemptedPeriod: self.text(row, 0))
+        }.first ?? .init(issue: nil, attemptedPeriod: nil)
+    }
+
+    func claimWeeklyDigest(_ period: WeeklyPeriod) throws -> Bool {
+        try attachWeeklyDigest()
+        try execute("""
+            INSERT INTO activity.weekly_digest(slot, attempted) VALUES(1,?)
+            ON CONFLICT(slot) DO UPDATE SET attempted=excluded.attempted WHERE attempted<excluded.attempted
+            """, [period.id])
+        return sqlite3_changes(db) == 1
+    }
+
+    func publishWeeklyDigest(_ issue: WeeklyIssue) throws {
+        do {
+            guard issue.cards.count <= 3, Set(issue.cards.map(\.url)).count == issue.cards.count,
+                  issue.cards.allSatisfy({ issue.period.contains($0.published) }) else { throw WeeklyDigestFailure.invalidSelection }
+            try attachWeeklyDigest()
+            let payload = String(decoding: try JSONEncoder().encode(issue), as: UTF8.self)
+            try execute("UPDATE activity.weekly_digest SET issue=? WHERE slot=1 AND attempted=?", [payload, issue.period.id])
+            guard sqlite3_changes(db) == 1 else { throw WeeklyDigestFailure.staleIssue }
+            logger.write(.storageSaved, fields: .init(stage: "weekly-digest", rowCount: issue.cards.count))
+        } catch {
+            logger.write(.storageFailed, level: .warning, fields: .init(stage: "weekly-digest", systemCode: errorCode(error)))
+            throw error
+        }
+    }
+
+    private func attachWeeklyDigest() throws {
+        try attachActivity()
+        try execute("""
+            CREATE TABLE IF NOT EXISTS activity.weekly_digest(
+                slot INTEGER PRIMARY KEY CHECK(slot=1), attempted TEXT NOT NULL, issue TEXT
+            )
+            """)
+    }
+}
+
 final class SQLitePromptRepository: ManagedPromptRepository {
     static var defaultURL: URL {
         FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Prompt Injector/library.sqlite3")

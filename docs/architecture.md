@@ -93,6 +93,10 @@ Stage 2 当前开发版已接入独立管理窗口、事务新增／编辑、管
 
 Stage 3 改为客户端直连 DeepSeek：`PromptGenerating` / `DeepSeekClient` 用 URLSession 异步请求，Keychain 保存凭证，不设中转。点击整理先经 PromptLibrary 串行队列保存 EditorDraft，再读取当前分类并发请求。JSON 模式加本地字段、长度、分类互斥与 ID 校验；来源和原文不在返回结构中，不能被模型回写。网络响应、凭证、正文和来源都不记日志。
 
+每周精选只读取公开内容。客户端取 V2EX OpenAI／Claude 节点 Atom，按发布时刻限定上一完整周，以原帖 ID 去重。用独立的 OpenAI Keychain 项调用 Responses API，GPT-6.2 Sol 在同一请求中用 `web_search` 补充 Reddit／X，再按严格 JSON Schema 选择 0–3 条。搜索限域且每次最多六次工具调用。V2EX 引文逐字核对已取正文；公共搜索卡核对工具打开或引用的原帖链接和发布时间范围，X 另用帖子 ID 校验时间。Reddit 的时间及原文依赖工具读到的公开页面。
+
+每周精选刷新复用 PromptLibrary 的后台队列。伴随库 `weekly_digest` 原子认领每一期，成功发布完整一期或空期，失败继续显示上次存档。网络前置取材或缺凭证可在同一周再次进入后重试；认领后不自动重复模型请求。正式 Prompt、草稿和统计沿用原存储。删除新功能代码时旧版可忽略新增表，保留两库即可。
+
 EditorDraft 在原 JSON payload 增加可选 newCategoryName 与 candidate，旧草稿仍能解码。请求绑定 operationID、编辑器实例和快照；编辑、切页、取消、保存、关闭、退出使请求失效。只匹配当前请求的响应可存候选，采用候选是显式操作，原文和来源保持原样。原有手工编辑和候选一起存伴随库，退出继续排空队列。
 
 分类直接读 categories 表；PromptCategory.initial 只负责种子和隔离内存夹具。新增分类在条目保存事务内去重并分配 UUID，沿用 v1 表结构；同事务失败不会遗留分类。管理侧栏可滚动；编辑菜单、浮窗、历史使用校验、图表系列、图例和分布都使用数据库分类。分类显示按数据库顺序循环现有五色，侧栏、详情、编辑、浮窗及统计共享完整分类列表，复用五种柔光圆点；新增分类保持 folder 符号，无新资源或颜色字段。

@@ -68,6 +68,58 @@ extension AppDelegate {
         check("assets/all-figma-assets-load", ["Logo", "Grid", "List", "ExternalLink", "Chart", "Search", "Plus", "Down", "Copy", "Edit", "Check", "Back", "Close", "Insert", "Chevron", "Status", "Dot-requirements", "Dot-coding", "Dot-debugging", "Dot-review", "Dot-release", "MenuBar", "AppIcon"].allSatisfy { DesignAssets.image($0, template: false)?.size.width ?? 0 > 0 })
         await capture("management-library")
         check("v7/grid-default-and-three-columns", manager.root.libraryView.presentation == .grid && manager.root.libraryView.grid.columnCount == 3 && manager.selectedEntry == nil)
+        let weeklyPeriod = WeeklyPeriod.previous(to: Date())
+        let weeklyIssue = WeeklyFixture.issue(period: weeklyPeriod, count: 3)
+        check("weekly/assets-load", ["WeeklyExternal", "WeeklyDigest", "WeeklyPrevious", "WeeklyNext"].allSatisfy {
+            DesignAssets.image($0)?.size.width == 18
+        })
+        do {
+            _ = try await manager.library.claimWeeklyDigest(weeklyPeriod)
+            try await manager.library.publishWeeklyDigest(weeklyIssue)
+            manager.root.weekly.performClick(nil)
+            await until { manager.root.weeklyView.issue == weeklyIssue }
+            check("weekly/sidebar-loads-cached-issue", manager.root.page == .weekly && manager.root.weekly.selected && !manager.root.all.selected)
+            let initialSize = manager.root.bounds.size
+            let view = manager.root.weeklyView
+            for (size, suffix) in [(NSSize(width: 1440, height: 960), "default"), (NSSize(width: 1100, height: 720), "minimum")] {
+                window.setContentSize(size); window.center()
+                for count in 1...3 {
+                    view.display(WeeklyFixture.issue(period: weeklyPeriod, count: count), categories: PromptCategory.initial)
+                    manager.root.layoutSubtreeIfNeeded()
+                    await capture("weekly-\(count)-" + suffix)
+                    let width = view.bounds.width
+                    let expectedWidth = size.width - 280
+                    let cardFrames = view.cardViews.map(\.frame)
+                    let correct: Bool
+                    switch count {
+                    case 1:
+                        correct = cardFrames.count == 1 && abs((cardFrames.first?.midX ?? -1) - width / 2) < 1
+                            && view.next.isHidden && view.previous.isHidden && view.endOffset == 0
+                    case 2:
+                        correct = cardFrames.count == 2 && cardFrames.first?.minX == 0 && cardFrames.last?.maxX == width
+                            && view.next.isHidden && view.previous.isHidden && view.endOffset == 0
+                    default:
+                        correct = cardFrames.count == 3 && !view.next.isHidden && !view.previous.isHidden && view.endOffset > 0
+                    }
+                    check("weekly/\(count)-cards-" + suffix, correct && abs(width - expectedWidth) < 1)
+                }
+                view.next.performClick(nil)
+                await until { abs(view.scrollOffset - view.endOffset) < 1 }
+                let showsLast = abs((view.cardViews.last?.frame.maxX ?? 0) - view.scrollOffset - view.bounds.width) < 1
+                view.previous.performClick(nil)
+                await until { abs(view.scrollOffset) < 1 }
+                check("weekly/scroll-round-trip-" + suffix, showsLast && abs(view.scrollOffset) < 1)
+            }
+            var opened: URL?
+            view.openSource = { opened = $0 }
+            view.cardViews.first?.source.performClick(nil)
+            check("weekly/source-opens-exact-post", opened == weeklyIssue.cards.first?.url)
+            view.openSource = { NSWorkspace.shared.open($0) }
+            window.setContentSize(initialSize); window.center()
+            manager.root.all.performClick(nil)
+            await until { !manager.root.libraryView.items.isEmpty }
+            check("weekly/returns-to-library", manager.root.page == .library && manager.root.all.selected && !manager.root.weekly.selected)
+        } catch { check("weekly/fixture-saves", false) }
         manager.root.libraryView.openItem(id: manager.root.libraryView.items[0].summary.id)
         await until { manager.selectedEntry != nil }
         if let entry = manager.selectedEntry {
