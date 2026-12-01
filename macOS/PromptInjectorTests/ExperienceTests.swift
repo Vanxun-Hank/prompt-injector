@@ -92,16 +92,16 @@ final class ExperienceTests: XCTestCase {
         let raw = "仅在可复现时先写测试。\n\n不要虚构来源。"
         func data(_ rows: [[String: String]]) throws -> Data { try JSONSerialization.data(withJSONObject: ["experiences": rows]) }
         let good = try data([["title": "先写测试", "original": "仅在可复现时先写测试。"], ["title": "保留出处", "original": "不要虚构来源。"]])
-        let items = try DeepSeekClient.decodeExperiences(good, original: raw)
+        let items = try OpenAIExperienceClient.decodeExperiences(good, original: raw)
         XCTAssertEqual(items.map(\.original).joined(separator: "\n\n"), raw); XCTAssertNotEqual(items[0].id, items[1].id)
-        XCTAssertThrowsError(try DeepSeekClient.decodeExperiences(data([["title": "无条件测试", "original": "一律先写测试。"]]), original: raw))
-        XCTAssertThrowsError(try DeepSeekClient.decodeExperiences(data([["title": "一", "original": raw], ["title": "二", "original": raw]]), original: raw))
-        XCTAssertThrowsError(try DeepSeekClient.decodeExperiences(data([["title": "一", "original": raw, "source": "虚构作者"]]), original: raw))
+        XCTAssertThrowsError(try OpenAIExperienceClient.decodeExperiences(data([["title": "无条件测试", "original": "一律先写测试。"]]), original: raw))
+        XCTAssertThrowsError(try OpenAIExperienceClient.decodeExperiences(data([["title": "一", "original": raw], ["title": "二", "original": raw]]), original: raw))
+        XCTAssertThrowsError(try OpenAIExperienceClient.decodeExperiences(data([["title": "一", "original": raw, "source": "虚构作者"]]), original: raw))
     }
     func testExtractionCannotSplitOneParagraphIntoSentencesOrOmitItsConditions() throws {
         let raw = "仅当问题可复现时，先写失败测试。再修复代码。最后验证同类路径。"
         func decode(_ quotes: [String]) throws -> [ExperienceItem] {
-            try DeepSeekClient.decodeExperiences(JSONSerialization.data(withJSONObject: ["experiences": quotes.map { ["title": "验证问题", "original": $0] }]), original: raw)
+            try OpenAIExperienceClient.decodeExperiences(JSONSerialization.data(withJSONObject: ["experiences": quotes.map { ["title": "验证问题", "original": $0] }]), original: raw)
         }
         XCTAssertThrowsError(try decode(["仅当问题可复现时，先写失败测试。", "再修复代码。", "最后验证同类路径。"]))
         XCTAssertThrowsError(try decode(["再修复代码。最后验证同类路径。"]))
@@ -113,7 +113,7 @@ final class ExperienceTests: XCTestCase {
         }
         let raw = "作者分享的经验：\n" + units.joined(separator: "\n")
         func decode(_ quotes: [String]) throws -> [ExperienceItem] {
-            try DeepSeekClient.decodeExperiences(JSONSerialization.data(withJSONObject: ["experiences": quotes.map { ["title": "经验规则", "original": $0] }]), original: raw)
+            try OpenAIExperienceClient.decodeExperiences(JSONSerialization.data(withJSONObject: ["experiences": quotes.map { ["title": "经验规则", "original": $0] }]), original: raw)
         }
         XCTAssertEqual(try decode(units).map(\.original), units)
         var split = units; split.replaceSubrange(7...7, with: ["8. 用脚本验证规则。", "1. 运行脚本。", "2. 检查结果。"])
@@ -123,13 +123,13 @@ final class ExperienceTests: XCTestCase {
         let inline = units.enumerated().map { i, unit in i == 7 ? "8. 用脚本验证规则；运行后检查结果。" : unit.replacingOccurrences(of: "\n", with: " ") }
         let inlineRaw = "作者分享： " + inline.joined(separator: " ")
         let data = try JSONSerialization.data(withJSONObject: ["experiences": inline.map { ["title": "经验规则", "original": $0] }])
-        XCTAssertEqual(try DeepSeekClient.decodeExperiences(data, original: inlineRaw).map(\.original), inline)
+        XCTAssertEqual(try OpenAIExperienceClient.decodeExperiences(data, original: inlineRaw).map(\.original), inline)
     }
     func testExtractionCanMergeWholeParagraphsButCannotOverlapReorderOrSkipThem() throws {
         let a = "定位可复现的问题。", b = "先写失败测试。", c = "另一条经验：说明改动影响。"
         let raw = a + "\r\n\r\n" + b + "\r\n\r\n" + c
         func decode(_ quotes: [String]) throws -> [ExperienceItem] {
-            try DeepSeekClient.decodeExperiences(JSONSerialization.data(withJSONObject: ["experiences": quotes.map { ["title": "经验规则", "original": $0] }]), original: raw)
+            try OpenAIExperienceClient.decodeExperiences(JSONSerialization.data(withJSONObject: ["experiences": quotes.map { ["title": "经验规则", "original": $0] }]), original: raw)
         }
         XCTAssertEqual(try decode([a + "\r\n\r\n" + b, c]).count, 2)
         XCTAssertThrowsError(try decode([b, c]))
@@ -140,17 +140,17 @@ final class ExperienceTests: XCTestCase {
         let units = ["1. 第一条经验。", "2. 第二条经验。"]
         let data = try JSONSerialization.data(withJSONObject: ["experiences": units.map { ["title": "经验规则", "original": $0] }])
         for raw in [units.joined(separator: " "), units.joined(separator: " ") + "\n", "作者经验：\n" + units.joined(separator: " ")] {
-            XCTAssertEqual(try DeepSeekClient.decodeExperiences(data, original: raw).map(\.original), units)
+            XCTAssertEqual(try OpenAIExperienceClient.decodeExperiences(data, original: raw).map(\.original), units)
         }
         let nested = "1. 一条经验，保留方法和子步骤。\n  1. 先定位。\n  2. 再验证。"
         let single = try JSONSerialization.data(withJSONObject: ["experiences": [["title": "整条经验", "original": nested]]])
-        XCTAssertEqual(try DeepSeekClient.decodeExperiences(single, original: nested).count, 1)
+        XCTAssertEqual(try OpenAIExperienceClient.decodeExperiences(single, original: nested).count, 1)
     }
     func testExtractionKeepsTheHundredthNumberedExperienceSeparate() throws {
         let units = (1...100).map { "\($0). 第\($0)条经验。" }
         let data = try JSONSerialization.data(withJSONObject: ["experiences": units.map { ["title": "经验规则", "original": $0] }])
         for separator in ["\n", " "] {
-            XCTAssertEqual(try DeepSeekClient.decodeExperiences(data, original: units.joined(separator: separator)).map(\.original), units)
+            XCTAssertEqual(try OpenAIExperienceClient.decodeExperiences(data, original: units.joined(separator: separator)).map(\.original), units)
         }
     }
     func testBatchIsAtomicDeduplicatesCategoryPreservesLegacyDraftAndHistoryAcrossRestart() throws {
@@ -393,8 +393,10 @@ final class ExperienceTests: XCTestCase {
             let model = ExperienceController(session: s, library: PromptLibrary(repository: repo), service: service)
             s.items.forEach { model.toggle($0.id) }; model.generateSelected()
             for i in 0..<count {
-                try await until { service.organizeCalls.count == i + 1 }
-                service.organizeCalls[i].2.resume(returning: candidate("待确认\(i)"))
+                try await until { service.organizeCalls.count >= i + 1 }
+                let call = service.organizeCalls[i]
+                let index = try XCTUnwrap(s.items.firstIndex { $0.id == call.0.id })
+                call.2.resume(returning: candidate("待确认\(index)"))
             }
             try await until { !model.busy }
             XCTAssertEqual(model.reviewItems.count, count); XCTAssertTrue(model.session.confirmed.isEmpty)

@@ -273,7 +273,7 @@ extension AppDelegate {
             do {
                 try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
                 let repository = SQLitePromptRepository(url: directory.appendingPathComponent("library.sqlite3")), library = PromptLibrary(repository: repository)
-                let service = DeepSeekClient()
+                let service = OpenAIExperienceClient()
                 if let i = args.firstIndex(of: "--source-url"), args.count > i + 1 {
                     guard let url = SourceLink.url(args[i + 1]) else { throw GenerationFailure.fetchUnavailable }
                     stage = "fetch"; sample = try await service.fetch(url); source = url.absoluteString; fetchVerified = true

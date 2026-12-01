@@ -15,7 +15,7 @@ final class OpenAIWeeklyClient: WeeklySelecting {
     private let session: URLSession
     private let key: () throws -> String
 
-    init(session: URLSession? = nil, key: @escaping () throws -> String = OpenAIWeeklyKeychain.read) {
+    init(session: URLSession? = nil, key: @escaping () throws -> String = OpenAIKeychain.read) {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForResource = 90
         self.session = session ?? URLSession(configuration: configuration, delegate: RejectRedirects(), delegateQueue: nil)

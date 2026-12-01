@@ -101,7 +101,7 @@ final class ManagementV7Tests: XCTestCase {
         let view = try XCTUnwrap(manager.root.experienceView), model = try XCTUnwrap(manager.experience)
         session.items.forEach { model.toggle($0.id) }; view.generate.performClick(nil)
         for i in 0..<count {
-            try await until { service.organizeCalls.count == i + 1 }
+            try await until { service.organizeCalls.count >= i + 1 }
             service.organizeCalls[i].2.resume(returning: .init(title: "生成\(i)", summary: "原文条件", explanation: "保留方法", prompt: "指令\(i)", categoryID: "coding", newCategoryName: nil))
         }
         try await until { !model.busy }; view.choose(session.items[0].id)

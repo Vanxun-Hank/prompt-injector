@@ -113,7 +113,7 @@ final class ExperienceTable: NSTableView {
         table.menuForRow = { [weak self] row in self?.removalMenu(row: row) }
         listScroll.drawsBackground = false; listScroll.hasVerticalScroller = true; listScroll.scrollerStyle = .overlay; listScroll.documentView = table
         status.maximumNumberOfLines = 2; status.lineBreakMode = .byWordWrapping
-        configure.toolTip = "配置 DeepSeek API key"; configure.setAccessibilityLabel("配置 DeepSeek API key")
+        configure.toolTip = "配置 OpenAI API key"; configure.setAccessibilityLabel("配置 OpenAI API key")
         send.onPress = { [weak self] in self?.submitInput() }
         manual.onPress = { [weak self] in self?.clearInputErrors(); self?.controller.beginManual() }
         automatic.onPress = { [weak self] in self?.clearInputErrors(); self?.controller.beginAutomatic() }
@@ -164,7 +164,7 @@ final class ExperienceTable: NSTableView {
         let item = controller.session.items[row], cell = ExperienceRowCell()
         cell.checkbox.checked = item.selected; cell.checkbox.isEnabled = !controller.saving
         cell.checkbox.setAccessibilityLabel("选择用于生成：" + item.title)
-        cell.stateLabel.stringValue = controller.activeItemID == item.id ? "生成中" : controller.failed && controller.failedItemID == item.id ? "失败，可重试" : item.confirmed == true ? "已确认" : item.suggestion != nil ? "有新建议" : item.candidate?.prompt.isEmpty == false ? "待确认" : "未生成"
+        cell.stateLabel.stringValue = controller.isGenerating(item.id) ? "生成中" : controller.failed && controller.failedIDs.contains(item.id) ? "失败，可重试" : item.confirmed == true ? "已确认" : item.suggestion != nil ? "有新建议" : item.candidate?.prompt.isEmpty == false ? "待确认" : "未生成"
         cell.discuss.title = item.candidate?.title.isEmpty == false ? item.candidate!.title : item.title
         cell.discuss.toolTip = cell.discuss.title; cell.active = !showingInput && controller.session.currentID == item.id
         cell.discuss.setAccessibilityLabel("查看经验：" + item.title); cell.discuss.isEnabled = !controller.saving
@@ -244,16 +244,16 @@ final class ExperienceTable: NSTableView {
             }
             next.generateButton.onPress = { [weak self] in
                 guard let self else { return }; self.stashEditor()
-                if self.controller.busy { self.controller.cancel() } else { self.controller.generateCurrent() }
+                if let id = self.controller.current?.id, self.controller.isGenerating(id) { self.controller.cancelGeneration(for: id) } else { self.controller.generateCurrent() }
             }
             next.removeExperience.onPress = { [weak self] in self?.requestRemoval(current.id) }
         }
         if current == nil { editor?.removeFromSuperview(); editor = nil; displayedID = nil; displayedCandidate = nil }
         editor?.setEditingEnabled(!controller.saving)
         editor?.isHidden = initial; editor?.removeExperience.isEnabled = !controller.saving
-        editor?.generateButton.isEnabled = !controller.saving && (!controller.busy || controller.activeItemID == current?.id)
-        let generatingCurrent = controller.activeItemID != nil && controller.activeItemID == current?.id
-        editor?.generateButton.title = generatingCurrent ? "取消生成" : current?.suggestion != nil ? "查看新建议" : current?.candidate?.prompt.isEmpty == false ? "重新生成" : "DeepSeek 生成"
+        editor?.generateButton.isEnabled = !controller.saving && (!controller.busy || controller.isGenerating(current?.id))
+        let generatingCurrent = controller.isGenerating(current?.id)
+        editor?.generateButton.title = generatingCurrent ? "取消生成" : current?.suggestion != nil ? "查看新建议" : current?.candidate?.prompt.isEmpty == false ? "重新生成" : "OpenAI 生成"
         count.stringValue = "识别出的经验"
         selectedCount.stringValue = "已勾选 \(session.selected.count) / \(session.items.count)"
         status.stringValue = controller.status; status.textColor = controller.failed ? Theme.error : Theme.secondary

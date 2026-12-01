@@ -118,7 +118,7 @@ final class EditorText: SurfaceView {
         }
         candidateEditor.setCategories(categories); candidateEditor.set(draft.candidate)
         candidateEditor.onChange = { [weak self] in self?.onChange?() }
-        configureButton.toolTip = "配置 DeepSeek API key"; configureButton.setAccessibilityLabel("配置 DeepSeek API key")
+        configureButton.toolTip = "配置 OpenAI API key"; configureButton.setAccessibilityLabel("配置 OpenAI API key")
         adoptButton.toolTip = "将候选填入标题、简述、解释、Prompt 和分类；保留原文与来源"
         adoptButton.onPress = { [weak self] in self?.adoptCandidate() }
         updateCategory(); showCandidate()

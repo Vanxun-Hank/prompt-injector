@@ -35,6 +35,55 @@ final class WorkbenchContinuityTests: XCTestCase {
         model.beginAddition(); XCTAssertTrue(model.showingInput)
     }
 
+    @MainActor func testOneFailedParallelRequestKeepsOtherResultsByID() async throws {
+        let fixtures = ExperienceTests(), (dir, repo) = fixtures.repository()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        var session = fixtures.session()
+        session.items = (0..<5).map { ExperienceItem(title: "条目\($0)", original: "原文\($0)", selected: true) }
+        session.currentID = session.items[0].id
+        session.raw = session.items.map(\.original).joined(separator: "\n")
+        let service = ControlledExperienceService()
+        let model = ExperienceController(session: session, library: PromptLibrary(repository: repo), service: service)
+        model.generateSelected()
+        try await waitFor { service.organizeCalls.count == 3 }
+        let first = Array(service.organizeCalls)
+        first[1].2.resume(throwing: URLError(.timedOut))
+        try await waitFor { service.organizeCalls.count == 4 }
+        first[2].2.resume(returning: fixtures.candidate(first[2].0.title))
+        try await waitFor { service.organizeCalls.count == 5 }
+        for call in [service.organizeCalls[4], first[0], service.organizeCalls[3]] {
+            call.2.resume(returning: fixtures.candidate(call.0.title))
+        }
+        try await waitFor { !model.busy }
+        XCTAssertTrue(model.failed)
+        XCTAssertEqual(model.failedIDs, [first[1].0.id])
+        try await model.finish()
+        let saved = try XCTUnwrap(repo.experienceDraft())
+        XCTAssertEqual(saved.items.map(\.id), session.items.map(\.id))
+        for item in saved.items {
+            XCTAssertEqual(item.candidate?.title, item.id == first[1].0.id ? nil : item.title)
+        }
+    }
+
+    @MainActor func testRateLimitStopsQueuedCallsAndKeepsInflightSuccesses() async throws {
+        let fixtures = ExperienceTests(), (dir, repo) = fixtures.repository()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        var s = fixtures.session()
+        s.items = (0..<5).map { ExperienceItem(title: "条目\($0)", original: s.raw, selected: true) }
+        s.currentID = s.items[0].id
+        let service = ControlledExperienceService()
+        let model = ExperienceController(session: s, library: PromptLibrary(repository: repo), service: service)
+        model.generateSelected()
+        try await waitFor { service.organizeCalls.count == 3 }
+        let calls = service.organizeCalls
+        calls[0].2.resume(throwing: GenerationFailure.http(429))
+        try await waitFor { model.failed }
+        for call in calls.dropFirst() { call.2.resume(returning: fixtures.candidate(call.0.title)) }
+        try await waitFor { !model.busy }
+        XCTAssertEqual(service.organizeCalls.count, 3)
+        XCTAssertEqual(model.reviewItems.count, 2)
+    }
+
     @MainActor func testRemovingActiveAndQueuedItemsContinuesOtherTasksBeforeLateReply() async throws {
         let fixtures = ExperienceTests(), (dir, repo) = fixtures.repository()
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -44,15 +93,16 @@ final class WorkbenchContinuityTests: XCTestCase {
         let model = ExperienceController(session: session, library: PromptLibrary(repository: repo), service: service)
         model.updateCandidate(ids[1], fixtures.candidate("保留手改"))
         ids.forEach(model.toggle); model.generateSelected()
-        try await waitFor { service.organizeCalls.count == 1 }
-        model.remove(ids[2]); XCTAssertEqual(model.activeItemID, ids[0])
-        model.remove(ids[0]); try await waitFor { service.organizeCalls.count == 2 }
-        XCTAssertEqual(model.current?.id, ids[1]); XCTAssertEqual(model.activeItemID, ids[1])
-        service.organizeCalls[0].2.resume(returning: fixtures.candidate("迟到，不得复活"))
-        service.organizeCalls[1].2.resume(returning: fixtures.candidate("新建议"))
         try await waitFor { service.organizeCalls.count == 3 }
-        XCTAssertEqual(service.organizeCalls.map { $0.0.id }, [ids[0], ids[1], ids[3]])
-        service.organizeCalls[2].2.resume(returning: fixtures.candidate("剩余任务成功")); try await waitFor { !model.busy }
+        XCTAssertEqual(Set(service.organizeCalls.map { $0.0.id }), Set(ids.prefix(3)))
+        model.remove(ids[2]); model.remove(ids[0])
+        try await waitFor { service.organizeCalls.count == 4 }
+        XCTAssertEqual(model.current?.id, ids[1]); XCTAssertTrue(model.isGenerating(ids[1]))
+        for call in service.organizeCalls.reversed() {
+            let title = call.0.id == ids[1] ? "新建议" : call.0.id == ids[3] ? "剩余任务成功" : "迟到，不得复活"
+            call.2.resume(returning: fixtures.candidate(title))
+        }
+        try await waitFor { !model.busy }
         try await model.finish()
         let stored = try XCTUnwrap(repo.experienceDraft())
         XCTAssertEqual(stored.items.map(\.id), [ids[1], ids[3]])

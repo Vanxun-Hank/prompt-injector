@@ -12,8 +12,9 @@ import Foundation
     var onReview: (() -> Void)?
     var onSaved: (([PromptEntry]) -> Void)?
     var onSuggestion: ((String, GeneratedPrompt) -> Void)?
-    private(set) var activeItemID: String?
-    private(set) var failedItemID: String?
+    private var requests: [String: Task<Void, Never>] = [:]
+    func isGenerating(_ id: String?) -> Bool { id.map { requests[$0] != nil } ?? false }
+    private(set) var failedIDs = Set<String>()
     private let library: PromptLibrary
     private let service: ExperienceServing
     private var operationID: UUID?
@@ -153,14 +154,60 @@ import Foundation
         runGeneration(selected)
     }
     private func runGeneration(_ ids: [String]) {
-        queuedIDs = ids
-        run(stage: "experience-organize") { [weak self] token in
-            guard let self else { return }
-            while self.valid(token), !self.queuedIDs.isEmpty {
-                let id = self.queuedIDs.removeFirst()
-                guard let item = self.session.items.first(where: { $0.id == id }) else { continue }
-                try await self.generate(item, token: token)
+        let token = UUID()
+        operationID = token; queuedIDs = ids; busy = true; failed = false; failedIDs = []
+        status = "正在整理…"; onChange?()
+        DiagnosticLog.shared.write(.generationStarted, operationID: token, fields: .init(stage: "experience-organize", rowCount: ids.count))
+        task = Task {
+            do {
+                try await persist()
+                scheduleRequests(token)
+            } catch {
+                guard valid(token) else { return }
+                queuedIDs = []; show(error); scheduleRequests(token)
             }
+        }
+    }
+
+    private func scheduleRequests(_ token: UUID) {
+        guard valid(token) else { return }
+        while requests.count < 3, !queuedIDs.isEmpty {
+            let id = queuedIDs.removeFirst()
+            guard let item = session.items.first(where: { $0.id == id }) else { continue }
+            requests[id] = Task {
+                do { try await generate(item, token: token) }
+                catch {
+                    guard valid(token) else { return }
+                    switch error {
+                    case GenerationFailure.missingKey, GenerationFailure.quota, GenerationFailure.keychain,
+                         GenerationFailure.http(401), GenerationFailure.http(402), GenerationFailure.http(403), GenerationFailure.http(429):
+                        queuedIDs.removeAll()
+                    default: break
+                    }
+                    failedIDs.insert(id); show(error)
+                }
+                guard valid(token) else { return }
+                requests[id] = nil
+                scheduleRequests(token)
+            }
+        }
+        if requests.isEmpty {
+            busy = false; task = nil; operationID = nil
+            if !failed { status = "" }
+            DiagnosticLog.shared.write(failed ? .generationFailed : .generationFinished, operationID: token,
+                                       fields: .init(stage: "experience-organize", rowCount: failedIDs.count))
+        }
+        onChange?()
+    }
+
+    func cancelGeneration(for id: String) {
+        queuedIDs.removeAll { $0 == id }
+        guard let request = requests.removeValue(forKey: id) else { return }
+        request.cancel()
+        if requests.isEmpty && queuedIDs.isEmpty && failedIDs.isEmpty { cancel(); return }
+        if let operationID {
+            DiagnosticLog.shared.write(.generationCancelled, operationID: operationID, fields: .init(stage: "experience-item-cancelled"))
+            scheduleRequests(operationID)
         }
     }
     func generateCurrent() {
@@ -175,9 +222,8 @@ import Foundation
         session.items.remove(at: index); queuedIDs.removeAll { $0 == id }
         if session.currentID == id { session.currentID = session.items.isEmpty ? nil : session.items[min(index, session.items.count - 1)].id }
         session.pruneOrigins()
-        let remaining = queuedIDs
-        if activeItemID == id { cancel(); if !remaining.isEmpty { runGeneration(remaining) } }
-        if failedItemID == id { failedItemID = nil; failed = false; status = "" }
+        cancelGeneration(for: id)
+        if failedIDs.remove(id) != nil && failedIDs.isEmpty { failed = false; status = "" }
         if !busy && !failed { status = "" }
         changed()
         DiagnosticLog.shared.write(.experienceChanged, fields: .init(stage: "item-removed", rowCount: session.items.count))
@@ -197,7 +243,6 @@ import Foundation
         session.items[i].suggestion = nil; changed()
     }
     private func generate(_ item: ExperienceItem, token: UUID) async throws {
-        activeItemID = item.id; failedItemID = nil; onChange?()
         let categories: [PromptCategory] = try await withCheckedThrowingContinuation { continuation in
             library.load(.categories) { result in
                 if case .success(.categories(let values)) = result { continuation.resume(returning: values) }
@@ -208,10 +253,10 @@ import Foundation
         guard valid(token) else { return }
         let origin = session.origin(for: item)
         let value = try await service.organize(item, source: origin.source, context: origin.raw, categories: categories)
-        guard valid(token) else { discard(token); return }
+        guard valid(token) else { return }
         try value.validate(categories: categories)
         guard valid(token), let index = session.items.firstIndex(where: { $0.id == item.id }),
-              session.items[index].candidate == item.candidate else { discard(token); return }
+              session.items[index].candidate == item.candidate else { return }
         if let old = item.candidate, !old.prompt.isEmpty || item.edited == true {
             session.items[index].suggestion = value
         } else { session.items[index].candidate = value; session.items[index].confirmed = false; session.items[index].edited = false }
@@ -222,12 +267,11 @@ import Foundation
     func updateCandidate(_ id: String, _ value: GeneratedPrompt) {
         guard !saving, let i = session.items.firstIndex(where: { $0.id == id }) else { return }
         session.items[i].candidate = value; session.items[i].confirmed = false; session.items[i].suggestion = nil; session.items[i].edited = true
-        if failed, failedItemID == id || (failedItemID == nil && session.addition == nil) {
-            failed = false; failedItemID = nil; status = ""
+        let correctedFailure = failedIDs.remove(id) != nil
+        if failed && failedIDs.isEmpty && (correctedFailure || session.addition == nil) {
+            failed = false; status = ""
         }
-        if activeItemID == id {
-            let remaining = queuedIDs; cancel(); if !remaining.isEmpty { runGeneration(remaining) }
-        }
+        cancelGeneration(for: id)
         changed(notify: false)
     }
     private func run(stage: String, work: @escaping (UUID) async throws -> Void) {
@@ -240,11 +284,11 @@ import Foundation
                 guard self.valid(token) else { return }
                 try await work(token)
                 guard self.valid(token) else { return }
-                self.busy = false; self.identifying = false; self.activeItemID = nil; self.operationID = nil; self.task = nil; self.status = ""; self.onChange?()
+                self.busy = false; self.identifying = false; self.operationID = nil; self.task = nil; self.status = ""; self.onChange?()
                 DiagnosticLog.shared.write(.generationFinished, operationID: token, fields: .init(stage: stage))
             } catch {
                 guard self.valid(token) else { self.discard(token); return }
-                self.failedItemID = self.activeItemID; self.activeItemID = nil; self.busy = false; self.identifying = false; self.queuedIDs = []; self.operationID = nil; self.task = nil; self.failPending(); self.show(error)
+                self.busy = false; self.identifying = false; self.queuedIDs = []; self.operationID = nil; self.task = nil; self.failPending(); self.show(error)
                 DiagnosticLog.shared.write(.generationFailed, level: .warning, operationID: token, fields: .init(stage: stage, systemCode: (error as NSError).code))
                 try? await self.persist()
             }
@@ -263,7 +307,12 @@ import Foundation
     }
     func cancel() {
         guard let token = operationID else { return }
-        operationID = nil; task?.cancel(); task = nil; busy = false; identifying = false; activeItemID = nil; queuedIDs = []; status = "已取消，输入已保留。"; failed = false
+        operationID = nil
+        task?.cancel(); task = nil
+        requests.values.forEach { $0.cancel() }
+        requests.removeAll(); queuedIDs = []; failedIDs = []
+        busy = false; identifying = false; failed = false
+        status = "已取消，输入已保留。"
         failPending(); onChange?()
         DiagnosticLog.shared.write(.generationCancelled, operationID: token, fields: .init(stage: "experience-cancelled"))
     }

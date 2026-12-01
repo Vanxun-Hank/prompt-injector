@@ -34,7 +34,7 @@ extension AppDelegate {
                 stage = "draft"
                 try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in library.storeDraft(draft) { continuation.resume(with: $0) } }
                 stage = "api"
-                let candidate = try await DeepSeekClient().generate(experience: raw, source: source, categories: categories)
+                let candidate = try await OpenAIExperienceClient().generate(experience: raw, source: source, categories: categories)
                 let editor = PromptEditorView(draft: EditorDraft(entry: entry, original: nil, candidate: candidate), categories: categories)
                 guard editor.value == entry else { throw LibraryFailure.conflict }
                 editor.candidateEditor.fields[0].text.string += "（验收编辑）"
@@ -58,7 +58,7 @@ extension AppDelegate {
                 let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
                 // Only the public verification sample and generated candidate go into this local artifact.
                 try encoder.encode(saved).write(to: directory.appendingPathComponent("generated-entry.json"), options: .atomic)
-                let report: [String: Any] = ["passed": true, "model": DeepSeekClient.model, "buildID": BuildIdentity.current.buildID, "sourceFingerprint": BuildIdentity.current.sourceFingerprint, "realAPI": true, "candidateEdited": true, "originalAndSourcePreserved": true, "savedAndReopened": true, "realCodexInsertion": false]
+                let report: [String: Any] = ["passed": true, "model": OpenAIExperienceClient.model, "buildID": BuildIdentity.current.buildID, "sourceFingerprint": BuildIdentity.current.sourceFingerprint, "realAPI": true, "candidateEdited": true, "originalAndSourcePreserved": true, "savedAndReopened": true, "realCodexInsertion": false]
                 try JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys]).write(to: directory.appendingPathComponent("report.json"), options: .atomic)
                 print("Real API generation, candidate edit, SQLite save and reopen passed.")
                 DiagnosticLog.shared.flush(); NSApp.terminate(nil)

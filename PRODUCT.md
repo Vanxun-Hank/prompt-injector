@@ -10,7 +10,7 @@
 
 - 已实现：Swift + AppKit、Swift Package Manager；SQLite 本地库与首次导入用 JSON 种子；UserDefaults 保存窗口几何与快捷键选择。
 - Stage 1 已有 SQLite 本地内容与后台分层读取；已完成当前环境下的离线、未授权、目标失效实测与初步性能基线。SwiftUI 仅在需要时使用，当前界面为 AppKit。
-- Stage 3：Swift 客户端直接请求 DeepSeek API，Keychain 保存 API key，无中转服务器。
+- Stage 3：Swift 客户端直接请求 OpenAI Responses API，Keychain 保存 API key，无中转服务器。
 - Stage 4：PostgreSQL 正式内容，SQLite 保留离线缓存与草稿。
 
 ## Users
@@ -43,7 +43,7 @@
 - 浮窗详情保留原始经验、来源、解释、Prompt 四个独立字段，正文只读可选；长内容在独立管理窗口编辑。
 - 已有内容的调用路径本地运行，不请求网络。首次事务导入七条 JSON 示例；之后分类、摘要、正文按层查 SQLite。
 - Codex 是自动插入的首个验收目标，快捷唤起、选择、完整插入且不发送的核心流程已在 2026-10-29 由用户实测确认；断网、未授权/复制降级和原目标失效已在 2026-10-30 前完成实测。ChatGPT Web 仍是后续兼容目标。
-- 经验整理由客户端直连 DeepSeek，链接内容通过 DeepSeek Fetch 读取；原文片段必须能在读取内容中逐字定位，模型识别与整理不是来源事实。审核前均为本地会话草稿，取消、失败和重试保留输入；生成结果不会静默覆盖已修改候选。
+- 经验识别与整理由客户端直连 OpenAI，批量生成最多并发 3 条。链接由客户端匿名直读公开 HTTPS 网页；原文片段必须能在读取内容中逐字定位，模型识别与整理不是来源事实。审核前均为本地会话草稿，取消、失败和重试保留输入；生成结果不会静默覆盖已修改候选。
 - 本地单条／批量保存仅在 COMMIT 后刷新；分类按实时数据库上下文选择或同事务新增，同名去重。正式内容在 `library.sqlite3`，会话草稿、归档及使用历史在 `library-activity.sqlite3`，完整恢复须保留两库。
 - 云端引入后支持启动、保存后和手动刷新，不承诺推送或跨端毫秒级更新。
 - 性能和资源消耗以实测为准；已有带样本数的热唤起与空闲 CPU/RSS 基线，见 [验收报告](docs/stage1-acceptance.md)，不声称达到未约定的资源预算。
@@ -73,4 +73,4 @@
 
 ## Open Decisions
 
-首个模型服务已选 DeepSeek，不部署中转；模型为 V4.1 Flash 1017（官方别名 deepseek-flash），启用 high 思考。更新延迟与内存预算待确定；macOS 14、其他应用兼容性及大样本/长期性能待验证。question 框兼容性按用户决定延期。
+当前模型服务为 OpenAI，客户端直连 Responses API，使用 gpt-6.2-sol 和 medium 推理。更新延迟与内存预算待确定；macOS 14、其他应用兼容性及大样本/长期性能待验证。question 框兼容性按用户决定延期。

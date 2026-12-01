@@ -254,3 +254,9 @@ Apple M3 Pro、18 GiB、macOS 27.2、Swift 6.4.2。两版均以 Release 编译�
 复测命令为 `PI_BENCHMARK=1 swift test -c release --filter WeeklyBuildPerformanceTests`。为复现上表的 RSS，按测试方法分别启动进程。基线使用相同测试文件，仓储汇总入口按当时 API 调用 `UsageSummary(records: try repository.usage(since: since))`。原始样本与对照脚本保存在本机 `artifacts/weekly-performance/`。
 
 本轮完整隔离套件通过 146 项 Swift、8 项 Python、245 项原生检查，包含 51 张截图。其中 6 张分别覆盖每周精选两种窗口尺寸的 1、2、3 张卡。标准尺寸浮窗截图可见背后的粉色渐变。构建 `20261201T044405Z`，指纹 `d8cbaa38be43564db81daced2ba5cff4466b84ffe19544f9daf9f4110e9606c4`，本机报告 `artifacts/tests/20261201T044323.834774Z/summary.json`。本轮使用本地周刊样本，真实模型生成和真实 Codex 输入框插入未复测。
+
+## OpenAI 迁移和批量并发 · 2026-12-01
+
+- `OpenAIExperienceClientTests` 使用模拟 HTTP 响应检查 Responses 请求、严格 schema、当前分类、缺失或截断结果、鉴权和超时，以及公开网页读取与密钥隔离。
+- `WorkbenchContinuityTests` 通过手动释放模拟请求检查 3 个槽位、乱序结束、单条失败、限流停止继续派发、取消或移除后晚到结果无效，以及重新打开草稿。1／5／20 条审核与部分保存路径继续参加合并层。
+- 真实网络取文检查在本机读到 IANA 的 Example Domains 页面与 RFC 2119 纯文本。两者只验证公开网页读取。本轮没有发出付费模型请求。历史 DeepSeek 延迟与生成效果不能外推给 OpenAI。

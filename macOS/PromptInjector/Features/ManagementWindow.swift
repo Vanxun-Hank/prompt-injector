@@ -453,7 +453,7 @@ final class ManagementSummaryCell: NSTableCellView {
         }
     }
     var needsTerminationSave: Bool { isSaving || root.editor?.hasChanges == true || experience != nil }
-    init(library: PromptLibrary, generator: PromptGenerating = DeepSeekClient(), experienceService: ExperienceServing = DeepSeekClient(),
+    init(library: PromptLibrary, generator: PromptGenerating = OpenAIExperienceClient(), experienceService: ExperienceServing = OpenAIExperienceClient(),
          weeklyRefresh: WeeklyDigestRefresh = WeeklyDigestRefresh()) {
         self.library = library; self.generator = generator; self.experienceService = experienceService
         self.weeklyRefresh = weeklyRefresh
@@ -825,8 +825,8 @@ final class ManagementSummaryCell: NSTableCellView {
         let urlError = error as? URLError
         let message: String
         switch urlError?.code {
-        case .timedOut: message = "DeepSeek 请求超时，输入已保留，请重试。"
-        case .notConnectedToInternet, .networkConnectionLost, .cannotConnectToHost, .cannotFindHost: message = "无法连接 DeepSeek，请检查网络后重试。"
+        case .timedOut: message = "OpenAI 请求超时，输入已保留，请重试。"
+        case .notConnectedToInternet, .networkConnectionLost, .cannotConnectToHost, .cannotFindHost: message = "无法连接 OpenAI，请检查网络后重试。"
         case .cancelled: message = "整理已取消，输入已保留。"
         default: message = (error as? GenerationFailure)?.localizedDescription ?? (error as? LibraryFailure)?.localizedDescription ?? "整理失败，输入已保留，请重试。"
         }
@@ -841,16 +841,16 @@ final class ManagementSummaryCell: NSTableCellView {
         DiagnosticLog.shared.write(.generationFailed, level: .warning, operationID: operationID, fields: .init(stage: stage, systemCode: code))
     }
     private func configureAPIKey() {
-        let alert = NSAlert(); alert.messageText = "DeepSeek API key"
-        alert.informativeText = "保存到本机 Keychain。读取链接和整理时，对应内容会发送给 DeepSeek。"
+        let alert = NSAlert(); alert.messageText = "OpenAI API key"
+        alert.informativeText = "保存到本机 Keychain。App 直接读取公开网页。识别和生成时，原文、来源和相关分类会发送给 OpenAI。"
         let field = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 360, height: 26))
-        field.placeholderString = "API key"; field.setAccessibilityLabel("DeepSeek API key"); alert.accessoryView = field
+        field.placeholderString = "API key"; field.setAccessibilityLabel("OpenAI API key"); alert.accessoryView = field
         alert.addButton(withTitle: "保存"); alert.addButton(withTitle: "取消")
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         let key = field.stringValue; field.stringValue = ""
         root.editor?.configureButton.isEnabled = false
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let result = Result { try DeepSeekKeychain.save(key) }
+            let result = Result { try OpenAIKeychain.save(key) }
             DispatchQueue.main.async {
                 guard let self else { return }; self.root.editor?.configureButton.isEnabled = true
                 switch result {

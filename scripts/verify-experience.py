@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--headless', action='store_true', help='Partial: skip native windows and screenshots')
-    parser.add_argument('--live-api', action='store_true', help='Also use the existing Keychain key for paid DeepSeek calls with public samples')
+    parser.add_argument('--live-api', action='store_true', help='Also use the existing Keychain key for paid OpenAI calls with public samples')
     parser.add_argument('--source-url', help='With --live-api, also test Fetch for this public URL; site access may fail')
     args = parser.parse_args()
     if args.source_url and not args.live_api:
@@ -53,7 +53,7 @@ def main():
             command = [str(app / 'Contents/MacOS/PromptInjector'), '--verify-experience', str(live)]
             if args.source_url:
                 command += ['--source-url', args.source_url]
-            print('Running real DeepSeek verification with isolated data…', flush=True)
+            print('Running real OpenAI verification with isolated data…', flush=True)
             with (output / 'live.log').open('w') as log:
                 result = subprocess.run(command, cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT, timeout=1500)
             report['live'] = json.loads((live / 'report.json').read_text())

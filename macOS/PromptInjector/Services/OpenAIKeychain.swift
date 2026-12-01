@@ -2,11 +2,11 @@ import Foundation
 import Security
 import Darwin
 
-enum DeepSeekKeychain {
-    private static let service = "com.promptinjector.deepseek"
-    static func read() throws -> String {
-        try APIKeychain.read(service: service, missing: GenerationFailure.missingKey)
-    }
+enum OpenAIKeychain {
+    private static let service = "com.promptinjector.openai"
+    static let setupFile = SQLitePromptRepository.defaultURL.deletingLastPathComponent()
+        .appendingPathComponent("Setup/openai-api-key.txt")
+
     static func importFile(_ url: URL) throws {
         let info = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
         guard info.isRegularFile == true, info.isSymbolicLink != true, let size = info.fileSize, size <= 1024,
@@ -19,15 +19,9 @@ enum DeepSeekKeychain {
     static func save(_ value: String) throws {
         try APIKeychain.save(value, service: service, missing: GenerationFailure.missingKey)
     }
-}
-
-enum OpenAIWeeklyKeychain {
-    private static let service = "com.promptinjector.openai"
-    static let setupFile = SQLitePromptRepository.defaultURL.deletingLastPathComponent()
-        .appendingPathComponent("Setup/openai-api-key.txt")
 
     static func read() throws -> String {
-        try APIKeychain.read(service: service, missing: WeeklyDigestFailure.missingKey)
+        try APIKeychain.read(service: service, missing: GenerationFailure.missingKey)
     }
 
     static func importSetupFile() throws {

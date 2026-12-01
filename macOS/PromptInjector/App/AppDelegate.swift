@@ -94,10 +94,10 @@ import Carbon
         Task {
             let result = await Task.detached {
                 Result {
-                    try OpenAIWeeklyKeychain.prepareSetupFile()
-                    let size = try OpenAIWeeklyKeychain.setupFile.resourceValues(forKeys: [.fileSizeKey]).fileSize
+                    try OpenAIKeychain.prepareSetupFile()
+                    let size = try OpenAIKeychain.setupFile.resourceValues(forKeys: [.fileSizeKey]).fileSize
                     guard size != 0 else { return false }
-                    try OpenAIWeeklyKeychain.importSetupFile()
+                    try OpenAIKeychain.importSetupFile()
                     return true
                 }
             }.value
@@ -105,7 +105,7 @@ import Carbon
             case .success(true):
                 openManagement(); management?.showWeekly()
             case .success(false):
-                NSWorkspace.shared.activateFileViewerSelecting([OpenAIWeeklyKeychain.setupFile])
+                NSWorkspace.shared.activateFileViewerSelecting([OpenAIKeychain.setupFile])
             case .failure(let error):
                 let alert = NSAlert()
                 alert.messageText = "无法导入 OpenAI API key"
@@ -123,7 +123,7 @@ import Carbon
             let period = WeeklyPeriod.previous(to: Date())
             do {
                 if CommandLine.arguments.contains("--import-openai-setup-key") {
-                    try await Task.detached { try OpenAIWeeklyKeychain.importSetupFile() }.value
+                    try await Task.detached { try OpenAIKeychain.importSetupFile() }.value
                 }
                 let candidates = WeeklyCandidate.shortlist(try await V2EXWeeklySource().collect(), in: period)
                 guard !candidates.isEmpty else { throw WeeklyDigestFailure.unreadableFeed }

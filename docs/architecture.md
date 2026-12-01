@@ -2,6 +2,10 @@
 
 当前是 Swift Package Manager 可运行客户端，所有界面使用 AppKit。以下区分已有代码和后续阶段，不预建空服务。
 
+## 当前模型与取文
+
+经验工作台和单条编辑器使用 `OpenAIExperienceClient`，每周精选使用 `OpenAIWeeklyClient`。两者通过同一个 OpenAI Keychain 项访问 Responses API。来源页面单独进行匿名 HTTPS 读取。每个并发任务以条目 ID 和批次 operationID 关联候选，最多 3 条，按完成顺序将结果存入对应草稿。后文的 DeepSeek 接入记录属于迁移前版本。
+
 ## 当前目录
 
 ```text
