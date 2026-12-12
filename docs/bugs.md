@@ -1,5 +1,12 @@
 # Bug 与回归记录
 
+## 分类光点、列表选中与复制反馈 · 2026-12-12
+
+- 内容库摘要卡用固定文本框的中线摆放 6 pt 色点槽，实际亮芯为 7 pt，字形落在框的上半部。构建 `20261212T040052Z` 中 7 张卡片亮芯均低 5 pt。五个初始分类的像素用例在修复前全部失败。改为亮芯和文字共同使用实际字形中线，分类弹层和精选卡复用相同定位。回归入口为 `swift test --filter CategoryAlignmentTests`。
+- 原生表格可能先设置选中态、再安装列。读取箭头前先检查列数，防止空行访问导致 AppKit 异常。回归入口为 `InterfaceLayoutTests.testRowCanChangeSelectionBeforeColumnInstallation`。
+- 原浮窗用一个反馈区同时呈现复制成功与持续插入错误，导致权限入口消失。复制成功改为原位勾选和辅助功能公告。桌面检查覆盖 `copy/permission-retained` 与 `copy/checkmark-resets`，不代表真实授权或外部插入通过。
+- 滑块初版把字形区域的中心当作图层位置，导致原生图层锚点在左边时滑过目标。用实际锚点换算，连续点击从显示位置改向。检查 `segments/no-overshoot`、`segments/redirect` 和 `segments/reduced-motion`。
+
 ## 管理窗口与全屏关闭 · 2026-11-18
 
 安装包 `20261105T165652Z` 的日志记录了进入全屏，此后到应用退出没有对应的退出全屏事件。隔离原生测试在旧窗口实现上复现了两处失败（`artifacts/tests/20261118T014736.936181Z/summary.json`）。

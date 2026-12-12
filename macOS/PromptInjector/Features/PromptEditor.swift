@@ -1,7 +1,7 @@
 import AppKit
 
-final class EditorText: SurfaceView {
-    let scroll = NSScrollView(), text = NSTextView()
+final class EditorText: InputSurface {
+    let scroll = NSScrollView(), text = ReviewSession.textView()
     var reservedBottom: CGFloat = 0
     init(_ value: String, label: String, size: CGFloat = 14) {
         super.init(color: Theme.shell, radius: 9)
@@ -51,7 +51,7 @@ final class EditorText: SurfaceView {
     var candidate: GeneratedPrompt? { candidateEditor.value }
     var onFailure: ((Error) -> Void)?
     let newCategoryField = NSTextField()
-    private let newCategoryBox = SurfaceView(color: Theme.shell, radius: 9)
+    private let newCategoryBox = InputSurface(color: Theme.shell, radius: 9)
     private let newCategoryLabel = Theme.label("新分类名称", size: 12, color: Theme.secondary)
     let generateButton = ActionButton(title: "整理", symbol: "sparkles", primary: true, target: nil, action: nil)
     let configureButton = ActionButton(title: "", symbol: "key", target: nil, action: nil)
@@ -66,7 +66,7 @@ final class EditorText: SurfaceView {
     let titleError = Theme.label(size: 11, color: Theme.error), categoryError = Theme.label(size: 11, color: Theme.error), promptError = Theme.label(size: 12, color: Theme.error)
     private let labels = ["标题 *", "分类", "简述", "来源"].map { Theme.label($0, size: 12, color: Theme.secondary) }
     let titleField = NSTextField(), sourceField = NSTextField()
-    private let titleBox = SurfaceView(color: Theme.shell, radius: 9), sourceBox = SurfaceView(color: Theme.shell, radius: 9)
+    private let titleBox = InputSurface(color: Theme.shell, radius: 9), sourceBox = InputSurface(color: Theme.shell, radius: 9)
     let categoryButton = ActionButton(title: "", symbol: nil, target: nil, action: nil)
     private let categoryBox = SurfaceView(color: Theme.shell, radius: 9)
     private var dot: CategoryDot?
@@ -103,8 +103,15 @@ final class EditorText: SurfaceView {
             field.isBordered = false; field.focusRingType = .none; field.delegate = self
             field.stringValue = value; field.setAccessibilityLabel(label); box.addSubview(field)
         }
-        categoryBox.addSubview(categoryButton); categoryButton.alignment = .left
-        categoryArrow.image = DesignAssets.image("Down"); categoryBox.addSubview(categoryArrow)
+        categoryBox.addSubview(categoryButton)
+        categoryButton.titleInsets = 26
+        categoryButton.includesSubviews = true
+        previousButton.icon("chevron.left", "上一条")
+        if !reviewMode { nextButton.icon("chevron.right", "下一条") }
+        generateButton.icon("sparkles", "整理")
+        configureButton.isEnabled = !ReviewSession.isolated
+        adoptButton.textOnly("采用候选")
+        categoryArrow.image = DesignAssets.image("Down"); categoryButton.addSubview(categoryArrow)
         categoryButton.font = .systemFont(ofSize: 14); categoryButton.onPress = { [weak self] in self?.chooseCategory() }
         [candidateEditor, adoptButton, segments, contentRule, promptLabel, promptText, originalLabel, originalText, explanationLabel, explanationText, explanationRule].forEach(content.addSubview)
         content.addSubview(reviewOriginalScroll)
@@ -114,7 +121,8 @@ final class EditorText: SurfaceView {
         // The long content editors use the surrounding panel as their surface.
         for edit in [promptText, originalText, explanationText] { edit.layer?.borderWidth = 0; edit.layer?.backgroundColor = NSColor.clear.cgColor }
         segments.onSelect = { [weak self] _ in
-            guard let self else { return }; PageTransition.fade(self.content, duration: 0.12); self.needsLayout = true
+            guard let self else { return }
+            self.needsLayout = true
         }
         candidateEditor.setCategories(categories); candidateEditor.set(draft.candidate)
         candidateEditor.onChange = { [weak self] in self?.onChange?() }
@@ -150,7 +158,7 @@ final class EditorText: SurfaceView {
             originalExcerpt.stringValue = draft.entry.originalExperience.replacingOccurrences(of: "\n", with: " ")
             SourceBadge.set(sourceBadge, source: draft.entry.source)
             sourceBadge.alignment = .left; sourceBadge.font = .systemFont(ofSize: 12)
-            sourceBadge.onPress = { if let url = SourceLink.inSource(draft.entry.source) { NSWorkspace.shared.open(url) } }
+            sourceBadge.onPress = { if let url = SourceLink.inSource(draft.entry.source) { ReviewSession.openSource(url) } }
             sourceBadge.isEnabled = SourceLink.inSource(draft.entry.source) != nil
             categoryButton.cell?.wraps = false; categoryButton.cell?.lineBreakMode = .byTruncatingTail
             if workbenchMode { originalText.text.isEditable = false; sourceField.isEditable = false }
@@ -176,7 +184,7 @@ final class EditorText: SurfaceView {
     func setEditingEnabled(_ enabled: Bool) {
         editingEnabled = enabled
         titleField.isEditable = enabled; sourceField.isEditable = enabled && !reviewMode && !workbenchMode; categoryButton.isEnabled = enabled; newCategoryField.isEditable = enabled
-        generateButton.isEnabled = enabled; configureButton.isEnabled = enabled; adoptButton.isEnabled = enabled && candidate != nil; candidateEditor.setEditingEnabled(enabled)
+        generateButton.isEnabled = enabled; configureButton.isEnabled = enabled && !ReviewSession.isolated; adoptButton.isEnabled = enabled && candidate != nil; candidateEditor.setEditingEnabled(enabled)
         [summaryText, promptText, originalText, explanationText].forEach { $0.text.isEditable = enabled }
         if reviewMode || workbenchMode { originalText.text.isEditable = false }
         previousButton.isEnabled = enabled && reviewIndex > 0; nextButton.isEnabled = enabled
@@ -235,7 +243,9 @@ final class EditorText: SurfaceView {
     private func updateCategory() {
         categoryButton.title = creatingCategory ? (newCategoryField.stringValue + "（新）") : category.isEmpty ? "选择分类" : Theme.categoryName(category, in: categories)
         let colors = creatingCategory ? categories + [.init(id: "", name: newCategoryField.stringValue, symbol: "folder")] : categories
-        dot?.removeFromSuperview(); let next = CategoryDot(category: creatingCategory ? "" : category, categories: colors); categoryBox.addSubview(next); dot = next
+        dot?.removeFromSuperview(); let next = CategoryDot(category: creatingCategory ? "" : category, categories: colors); categoryButton.addSubview(next); dot = next
+        categoryButton.toolTip = categoryButton.title
+        categoryButton.setAccessibilityLabel("分类，" + categoryButton.title)
         needsLayout = true
     }
     private func chooseCategory() {
@@ -259,7 +269,7 @@ final class EditorText: SurfaceView {
     func discardCandidate() { candidateEditor.set(nil); showCandidate(); onChange?() }
     private func showCandidate() {
         adoptButton.isEnabled = candidate != nil; needsLayout = true
-        if inlineMode { generateButton.title = candidate == nil ? "重新生成" : "查看新建议" }
+        if inlineMode { generateButton.icon(candidate == nil ? "sparkles" : "doc.text.magnifyingglass", candidate == nil ? "重新生成" : "查看新建议") }
     }
     func adoptCandidate() {
         guard let candidate, candidateEditor.validateFields() else { return }
@@ -286,7 +296,7 @@ final class EditorText: SurfaceView {
         titleBox.frame = NSRect(x: 24, y: 98, width: iw - 48, height: 44)
         Theme.placeLine(titleField, in: NSRect(x: 12, y: 0, width: iw - 72, height: 44), stableBaseline: true)
         categoryBox.frame = NSRect(x: 24, y: 186, width: iw - 48, height: 44)
-        dot?.frame = NSRect(x: 12, y: 18.5, width: 7, height: 7); categoryButton.frame = NSRect(x: 27, y: 5, width: iw - 88, height: 34)
+        dot?.frame = NSRect(x: 12, y: 18.5, width: 7, height: 7); categoryButton.frame = categoryBox.bounds
         categoryArrow.frame = NSRect(x: iw - 76, y: 14, width: 16, height: 16)
         summaryText.frame = NSRect(x: 24, y: 274, width: iw - 48, height: 84)
         sourceBox.frame = NSRect(x: 24, y: 410, width: iw - 48, height: 44)
@@ -301,12 +311,12 @@ final class EditorText: SurfaceView {
         titleError.frame = NSRect(x: 24, y: 144, width: iw - 48, height: 16)
         categoryError.frame = NSRect(x: 24, y: 232, width: iw - 48, height: 16)
         let actionsY = h - 60
-        generateButton.frame = NSRect(x: 24, y: actionsY, width: iw - 104, height: 40)
+        generateButton.frame = NSRect(x: 24, y: actionsY, width: 40, height: 40)
         configureButton.frame = NSRect(x: iw - 64, y: actionsY, width: 40, height: 40)
         generateButton.isHidden = reviewMode; configureButton.isHidden = reviewMode
         previousButton.isHidden = !reviewMode; nextButton.isHidden = !reviewMode
-        previousButton.frame = NSRect(x: 24, y: actionsY, width: 96, height: 40)
-        nextButton.frame = NSRect(x: iw - 120, y: actionsY, width: 96, height: 40)
+        previousButton.frame = NSRect(x: 24, y: actionsY, width: 40, height: 40)
+        nextButton.frame = NSRect(x: iw - 64, y: actionsY, width: 40, height: 40)
         segments.frame = NSRect(x: 24, y: 24, width: min(400, cw - 48), height: 44); contentRule.frame = NSRect(x: 24, y: 84, width: cw - 48, height: 1)
         promptLabel.frame = NSRect(x: 24, y: 104, width: cw - 48, height: 24)
         promptText.frame = NSRect(x: 12, y: 136, width: cw - 24, height: max(120, h - 160))
@@ -335,7 +345,7 @@ final class EditorText: SurfaceView {
             Theme.placeLine(titleField, in: NSRect(x: 12, y: 0, width: titleWidth - 24, height: 44), stableBaseline: true)
             labels[1].frame = NSRect(x: cw - categoryWidth - 24, y: 24, width: categoryWidth, height: 18)
             categoryBox.frame = NSRect(x: cw - categoryWidth - 24, y: 48, width: categoryWidth, height: 44)
-            categoryButton.frame = NSRect(x: 27, y: 5, width: categoryWidth - 60, height: 34)
+            categoryButton.frame = categoryBox.bounds
             categoryArrow.frame = NSRect(x: categoryWidth - 28, y: 14, width: 16, height: 16)
             titleError.frame = NSRect(x: 24, y: 94, width: titleWidth, height: 18)
             categoryError.frame = NSRect(x: cw - categoryWidth - 24, y: 94, width: categoryWidth, height: 18)
@@ -372,38 +382,40 @@ final class EditorText: SurfaceView {
     private func layoutCompact() {
         super.layout(); let w = bounds.width, h = bounds.height
         info.isHidden = true; content.frame = bounds
+        let squeeze = workbenchMode ? InterfaceLayout.compression(window?.contentView?.bounds.height ?? 960) : 0
+        func trim(_ points: CGFloat) -> CGFloat { (squeeze * points).rounded() }
         let categoryWidth = min(208, w * 0.30), titleWidth = w - categoryWidth - 64
-        labels[0].frame = NSRect(x: 24, y: 22, width: titleWidth, height: 18)
-        titleBox.frame = NSRect(x: 24, y: 48, width: titleWidth, height: 44)
+        labels[0].frame = NSRect(x: 24, y: 22 - trim(8), width: titleWidth, height: 18)
+        titleBox.frame = NSRect(x: 24, y: 48 - trim(12), width: titleWidth, height: 44)
         Theme.placeLine(titleField, in: NSRect(x: 12, y: 0, width: titleWidth - 24, height: 44), stableBaseline: true)
-        labels[1].frame = NSRect(x: w - categoryWidth - 24, y: 22, width: categoryWidth, height: 18)
-        categoryBox.frame = NSRect(x: w - categoryWidth - 24, y: 48, width: categoryWidth, height: 44)
-        dot?.frame = NSRect(x: 12, y: 18, width: 7, height: 7)
-        categoryButton.frame = NSRect(x: 25, y: 5, width: categoryWidth - 50, height: 34)
+        labels[1].frame = NSRect(x: w - categoryWidth - 24, y: 22 - trim(8), width: categoryWidth, height: 18)
+        categoryBox.frame = NSRect(x: w - categoryWidth - 24, y: 48 - trim(12), width: categoryWidth, height: 44)
+        dot?.frame = NSRect(x: 12, y: 18.5, width: 7, height: 7)
+        categoryButton.frame = categoryBox.bounds
         categoryArrow.frame = NSRect(x: categoryWidth - 24, y: 14, width: 16, height: 16)
-        titleError.frame = NSRect(x: 24, y: 94, width: titleWidth, height: 18)
-        categoryError.frame = NSRect(x: w - categoryWidth - 24, y: 94, width: categoryWidth, height: 18)
+        titleError.frame = NSRect(x: 24, y: 94 - trim(12), width: titleWidth, height: 18)
+        categoryError.frame = NSRect(x: w - categoryWidth - 24, y: 94 - trim(12), width: categoryWidth, height: 18)
         let gap: CGFloat = titleError.isHidden && categoryError.isHidden ? 0 : 22
-        labels[2].frame = NSRect(x: 24, y: 108 + gap, width: w - 48, height: 18)
-        summaryText.frame = NSRect(x: 24, y: 132 + gap, width: w - 48, height: 44)
-        var tabsY: CGFloat = 196 + gap
+        labels[2].frame = NSRect(x: 24, y: 108 - trim(18) + gap, width: w - 48, height: 18)
+        summaryText.frame = NSRect(x: 24, y: 132 - trim(20) + gap, width: w - 48, height: 44)
+        var tabsY: CGFloat = 196 - trim(28) + gap
         originalBand.isHidden = !workbenchMode
         if workbenchMode {
             let extra: CGFloat = originalExpanded ? min(180, max(0, h - 440 - gap)) : 0
-            originalBand.frame = NSRect(x: 24, y: tabsY, width: w - 48, height: 64 + extra)
+            originalBand.frame = NSRect(x: 24, y: tabsY, width: w - 48, height: 64 - trim(4) + extra)
             originalToggle.frame = NSRect(x: 8, y: 2, width: originalBand.bounds.width - 16, height: 32)
             sourceBadge.frame = NSRect(x: 104, y: 2, width: min(250, w - 190), height: 32)
             sourceBadge.isHidden = sourceField.stringValue.isEmpty
             originalExcerpt.isHidden = originalExpanded
-            originalExcerpt.frame = NSRect(x: 12, y: 36, width: w - 72, height: 20)
+            originalExcerpt.frame = NSRect(x: 12, y: 36 - trim(4), width: w - 72, height: 20)
             reviewOriginalScroll.isHidden = !originalExpanded
-            reviewOriginalScroll.frame = NSRect(x: 36, y: tabsY + 36, width: w - 72, height: extra + 20)
-            tabsY = originalBand.frame.maxY + 12
+            reviewOriginalScroll.frame = NSRect(x: 36, y: tabsY + 36 - trim(4), width: w - 72, height: extra + 20)
+            tabsY = originalBand.frame.maxY + 12 - trim(4)
         }
         let removeSpace: CGFloat = workbenchMode ? 48 : 0
-        segments.frame = NSRect(x: 24, y: tabsY, width: min(workbenchMode ? 220 : 344, w - 208 - removeSpace), height: 36)
+        segments.frame = NSRect(x: 24, y: tabsY, width: min(workbenchMode ? 220 : 344, w - 96 - removeSpace), height: 36)
         generateButton.isHidden = false
-        generateButton.frame = NSRect(x: w - 160 - removeSpace, y: tabsY, width: 136, height: 36)
+        generateButton.frame = NSRect(x: w - 60 - removeSpace, y: tabsY, width: 36, height: 36)
         removeExperience.frame = NSRect(x: w - 60, y: tabsY, width: 36, height: 36)
         generateButton.primary = false; generateButton.outlined = true
         [configureButton, previousButton, nextButton, newCategoryBox, newCategoryLabel, promptLabel, originalLabel, explanationLabel, explanationRule, contentRule, candidateEditor, adoptButton].forEach { $0.isHidden = true }
@@ -426,9 +438,9 @@ final class EditorText: SurfaceView {
             promptError.frame = NSRect(x: 24, y: promptText.frame.maxY + 4, width: w - 48, height: 18)
         }
         if let actions = inlineActions {
-            actions.cancel.frame = NSRect(x: 24, y: h - 56, width: 80, height: 40)
-            actions.save.frame = NSRect(x: 116, y: h - 56, width: 128, height: 40)
-            actions.feedback.frame = NSRect(x: 260, y: h - 56, width: max(80, w - 284), height: 40)
+            actions.cancel.frame = NSRect(x: 24, y: h - 56, width: 40, height: 40)
+            actions.save.frame = NSRect(x: 76, y: h - 56, width: 40, height: 40)
+            actions.feedback.frame = NSRect(x: 132, y: h - 56, width: max(80, w - 156), height: 40)
         }
     }
 }

@@ -18,6 +18,10 @@ source_fingerprint="$(
 # Keep the signed bundle outside File Provider managed Documents folders, which
 # can attach FinderInfo to .app directories after signing and invalidate them.
 app_dir="${PROMPT_INJECTOR_APP_OUTPUT:-$HOME/Library/Application Support/Prompt Injector/Build/Prompt Injector.app}"
+if [ "${PROMPT_INJECTOR_REVIEW:-0}" = 1 ] && { [ -z "${PROMPT_INJECTOR_BUILD_DIR:-}" ] || [ -z "${PROMPT_INJECTOR_APP_OUTPUT:-}" ] || [ -e "$app_dir" ]; }; then
+  echo 'A review build needs a separate build directory and a new app path.' >&2
+  exit 1
+fi
 mkdir -p "$app_dir/Contents/MacOS" "$app_dir/Contents/Resources"
 cp "$bin_dir/PromptInjector" "$app_dir/Contents/MacOS/PromptInjector"
 rm -rf "$app_dir/Contents/Resources/PromptInjector_PromptInjector.bundle" "$app_dir/Contents/MacOS/PromptInjector_PromptInjector.bundle"
@@ -59,6 +63,12 @@ PLIST
 /usr/libexec/PlistBuddy -c "Add :PIRevision string $revision" "$app_dir/Contents/Info.plist"
 xattr -dr com.apple.FinderInfo "$app_dir" 2>/dev/null || true
 xattr -dr com.apple.ResourceFork "$app_dir" 2>/dev/null || true
+if [ "${PROMPT_INJECTOR_REVIEW:-0}" = 1 ]; then
+  /usr/libexec/PlistBuddy -c 'Add :PIReview bool true' "$app_dir/Contents/Info.plist"
+  /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier com.promptinjector.local.review.$build_id" "$app_dir/Contents/Info.plist"
+  /usr/libexec/PlistBuddy -c 'Set :CFBundleDisplayName Prompt Injector Review · UI' "$app_dir/Contents/Info.plist"
+  /usr/libexec/PlistBuddy -c 'Set :CFBundleName Prompt Injector Review · UI' "$app_dir/Contents/Info.plist"
+fi
 signing_identity="${PROMPT_INJECTOR_SIGN_IDENTITY:-}"
 if [ -z "$signing_identity" ]; then
   identities=($(security find-identity -v -p codesigning | awk 'length($2) == 40 && $2 ~ /^[0-9A-F]+$/ { print $2 }'))
@@ -75,7 +85,7 @@ project_app="$PWD/build/Prompt Injector.app"
 cat > "$build_dir/build-info.json" <<META
 {"version":"0.6.1","buildID":"$build_id","sourceFingerprint":"$source_fingerprint","revision":"$revision"}
 META
-if [ -z "${PROMPT_INJECTOR_BUILD_DIR:-}" ] && [ "$app_dir" != "$project_app" ]; then
+if [ "${PROMPT_INJECTOR_REVIEW:-0}" != 1 ] && [ -z "${PROMPT_INJECTOR_BUILD_DIR:-}" ] && [ "$app_dir" != "$project_app" ]; then
   if [ -d "$project_app" ] && [ ! -L "$project_app" ]; then
     bundle_id=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$project_app/Contents/Info.plist")
     if [ "$bundle_id" != "com.promptinjector.local" ]; then

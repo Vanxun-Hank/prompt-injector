@@ -1,6 +1,6 @@
 import AppKit
 
-private final class CategoryMenuTable: NSTableView {
+private final class CategoryMenuTable: ClickTable {
     var choose: (() -> Void)?
     var dismiss: (() -> Void)?
     override func keyDown(with event: NSEvent) {
@@ -22,7 +22,7 @@ private final class CategoryMenuTable: NSTableView {
     let nameField = NSTextField(), errorLabel = Theme.label(size: 12, color: Theme.error)
     let cancelButton = ActionButton(title: "取消", symbol: nil, target: nil, action: nil)
     let createButton = ActionButton(title: "创建并使用", primary: true, target: nil, action: nil)
-    private let nameBox = SurfaceView(color: Theme.shell, radius: 9)
+    private let nameBox = InputSurface(color: Theme.shell, radius: 9)
     private let heading = Theme.label("新建分类", size: 14, weight: .medium)
     private var creating = false
     init(categories: [PromptCategory], selected: String, onSelect: @escaping (String?, String?) -> Void) {
@@ -33,6 +33,8 @@ private final class CategoryMenuTable: NSTableView {
         nameBox.addSubview(nameField)
         table.addTableColumn(NSTableColumn(identifier: .init("category"))); table.headerView = nil
         table.style = .plain; table.backgroundColor = .clear; table.rowHeight = 34; table.intercellSpacing = NSSize(width: 0, height: 2)
+        newButton.icon("plus", "新建分类")
+        cancelButton.icon("xmark", "取消")
         table.dataSource = self; table.delegate = self; table.focusRingType = .none
         table.target = self; table.action = #selector(chooseCurrent)
         table.choose = { [weak self] in self?.chooseCurrent() }; table.dismiss = { [weak self] in self?.popover.performClose(nil) }
@@ -67,7 +69,7 @@ private final class CategoryMenuTable: NSTableView {
         scroll.isHidden = false; newButton.isHidden = false
         scroll.frame = NSRect(x: 8, y: 8, width: 288, height: height - 60)
         table.tableColumns.first?.width = 288
-        newButton.frame = NSRect(x: 12, y: height - 48, width: 280, height: 36)
+        newButton.frame = NSRect(x: 256, y: height - 48, width: 36, height: 36)
         table.reloadData()
         if let index = categories.firstIndex(where: { $0.id == selected }) {
             table.selectRowIndexes(IndexSet(integer: index), byExtendingSelection: false); table.scrollRowToVisible(index)
@@ -83,7 +85,7 @@ private final class CategoryMenuTable: NSTableView {
         nameBox.frame = NSRect(x: 16, y: 46, width: 272, height: 40)
         Theme.placeLine(nameField, in: NSRect(x: 12, y: 0, width: 248, height: 40), stableBaseline: true)
         errorLabel.frame = NSRect(x: 16, y: 92, width: 272, height: 28)
-        cancelButton.frame = NSRect(x: 16, y: 132, width: 96, height: 36)
+        cancelButton.frame = NSRect(x: 76, y: 132, width: 36, height: 36)
         createButton.frame = NSRect(x: 124, y: 132, width: 164, height: 36)
         view.window?.makeFirstResponder(nameField)
     }
@@ -114,9 +116,10 @@ private final class CategoryMenuTable: NSTableView {
     func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? { PromptRow() }
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         let category = categories[row], cell = NSTableCellView()
-        let image = NSImageView(frame: NSRect(x: 10, y: 3, width: 27, height: 27))
-        image.image = DesignAssets.categoryDot(category.id, in: categories); cell.addSubview(image)
-        let label = Theme.label(category.name, size: 13); label.frame = NSRect(x: 42, y: 5, width: 210, height: 24); cell.addSubview(label)
+        let dot = CategoryDot(category: category.id, categories: categories)
+        let label = Theme.label(category.name, size: 13)
+        cell.addSubview(dot); cell.addSubview(label)
+        dot.place(beside: label, x: 20, gap: 15, in: NSRect(x: 0, y: 0, width: 252, height: 34))
         if category.id == selected {
             let check = NSImageView(frame: NSRect(x: 260, y: 9, width: 16, height: 16)); check.image = DesignAssets.image("Check"); cell.addSubview(check)
         }

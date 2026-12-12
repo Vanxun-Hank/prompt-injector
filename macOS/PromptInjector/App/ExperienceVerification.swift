@@ -2,6 +2,7 @@ import AppKit
 
 // Explicit verification modes use fixtures and temporary repositories, never the user's library.
 struct ExperienceFixtureService: ExperienceServing {
+    var delay: UInt64 = 0
     static let raw = "对于 Agent 必须遵守的规则，用脚本检查并真实运行。\n开始写代码前，先说明改动位置、影响范围和预期结果。"
     func fetch(_ url: URL) async throws -> String { Self.raw }
     func identify(_ text: String) async throws -> [ExperienceItem] {
@@ -13,7 +14,8 @@ struct ExperienceFixtureService: ExperienceServing {
         return "Prompt 负责提醒，脚本负责检查。\n\nAgent 可能忽略文字规则。脚本能用实际运行结果判断是否达标。"
     }
     func organize(_ item: ExperienceItem, source: String, context: String, categories: [PromptCategory]) async throws -> GeneratedPrompt {
-        .init(title: item.title, summary: "有可校验的硬性规则时使用", explanation: "原文方法\n保留方法和条件。\n\n讨论补充\n可明确校验的要求适合脚本检查。", prompt: item.original, categoryID: nil, newCategoryName: "学习与整理")
+        if ReviewSession.interactive || delay > 0 { try await Task.sleep(nanoseconds: ReviewSession.interactive ? 6_000_000_000 : delay) }
+        return .init(title: item.title, summary: "有可校验的硬性规则时使用", explanation: "原文方法\n保留方法和条件。\n\n讨论补充\n可明确校验的要求适合脚本检查。", prompt: item.original, categoryID: nil, newCategoryName: "学习与整理")
     }
 }
 
@@ -28,7 +30,7 @@ extension AppDelegate {
         guard CommandLine.arguments.contains("--verify-ui"), let parent = verificationDatabaseDirectory else { return [] }
         let url = parent.appendingPathComponent("experience/library.sqlite3"), repository = SQLitePromptRepository(url: url)
         let library = PromptLibrary(repository: repository)
-        let manager = ManagementWindowController(library: library, experienceService: ExperienceFixtureService())
+        let manager = ManagementWindowController(library: library, experienceService: ExperienceFixtureService(delay: 1_100_000_000))
         guard let window = manager.window else { return [["name": "experience/window", "passed": false]] }
         manager.show(); window.setContentSize(NSSize(width: 1440, height: 960))
         func capture(_ name: String, target: NSWindow? = nil) async {
@@ -71,7 +73,15 @@ extension AppDelegate {
         let first = model.session.items[0].id
         (view.table.view(atColumn: 0, row: 0, makeIfNecessary: true) as? ExperienceRowCell)?.discuss.performClick(nil)
         model.changePrompt("用户粘贴的 Prompt"); model.choose(model.session.items[1].id)
-        model.generateCurrent(); await until { !model.busy && model.current?.candidate != nil }
+        model.generateCurrent()
+        await until { model.isGenerating(model.current?.id) }
+        func secondRow() -> ExperienceRowCell? {
+            view.table.view(atColumn: 0, row: 1, makeIfNecessary: true) as? ExperienceRowCell
+        }
+        check("workbench/progress-and-cancel", secondRow()?.generating == true && view.editor?.generateButton.toolTip == "取消生成")
+        await capture("experience-generating")
+        await until { !model.busy && model.current?.candidate != nil }
+        check("workbench/progress-clears", secondRow()?.generating == false)
         model.choose(first)
         check("experience/selection-preserves-prompt-without-chat", model.current?.candidate?.prompt == "用户粘贴的 Prompt" && model.session.items.allSatisfy { $0.messages.isEmpty })
         (view.table.view(atColumn: 0, row: 1, makeIfNecessary: true) as? ExperienceRowCell)?.checkbox.performClick(nil)
@@ -103,6 +113,8 @@ extension AppDelegate {
         guard let editor = view.editor else { check("experience/audit-list-return", false); return checks }
         check("experience/audit-list-restores-edits", editor.titleField.stringValue == "审核后的短标题")
         window.setContentSize(NSSize(width: 1100, height: 720)); window.contentView?.layoutSubtreeIfNeeded()
+        check("workbench/compact-height", abs(editor.promptText.frame.height - 218) <= 1)
+        check("workbench/icons", view.add.title.isEmpty && view.add.frame.width == 36 && editor.generateButton.title.isEmpty && editor.generateButton.toolTip != nil)
         check("experience/audit-fields-fit-minimum", editor.workbenchMode && editor.promptText.frame.height >= 150 && view.bounds.contains(view.listScroll.convert(view.listScroll.bounds, to: view)))
         await capture("experience-review-minimum")
         window.setContentSize(NSSize(width: 1440, height: 960)); window.contentView?.layoutSubtreeIfNeeded()
@@ -114,7 +126,7 @@ extension AppDelegate {
         view.confirmCurrent(); view.confirmCurrent(); manager.saveEditor()
         await until { !model.saving && view.completedCount == 2 }
         check("v7/all-saved-without-resurrected-input", model.session.items.isEmpty && view.editor == nil && !manager.root.saveButton.isEnabled)
-        check("workbench/compact-completion", view.panel.isHidden && view.content.isHidden && !view.add.isHidden && view.backButton.title == "查看内容库")
+        check("workbench/compact-completion", view.panel.isHidden && view.content.isHidden && !view.add.isHidden && view.backButton.title.isEmpty && view.backButton.toolTip == "查看内容库")
         await capture("workbench-complete")
         let saved = try? repository.managedSummaries(category: nil, query: "审核后的短标题")
         check("experience/batch-saved-with-sixth-category", saved?.count == 1 && (try? repository.categories().count) == 6)

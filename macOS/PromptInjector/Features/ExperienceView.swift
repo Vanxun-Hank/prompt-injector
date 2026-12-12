@@ -36,19 +36,31 @@ final class ExperienceCheckbox: NSButton {
 
 final class ExperienceRowCell: NSTableCellView {
     let checkbox = ExperienceCheckbox(frame: .zero)
+    let progress = NSProgressIndicator()
+    var generating = false {
+        didSet {
+            progress.isHidden = !generating
+            if generating { progress.startAnimation(nil) } else { progress.stopAnimation(nil) }
+            needsLayout = true
+        }
+    }
     let stateLabel = Theme.label(size: 11, color: Theme.secondary)
     let discuss = ActionButton(title: "", symbol: nil, target: nil, action: nil)
     var active = false { didSet { needsDisplay = true } }
     override var isFlipped: Bool { true }
     override init(frame: NSRect) {
         super.init(frame: frame); addSubview(checkbox); addSubview(discuss); addSubview(stateLabel)
+        progress.style = .spinning; progress.controlSize = .small; progress.isIndeterminate = true
+        progress.isDisplayedWhenStopped = false; progress.setAccessibilityLabel("生成中")
+        addSubview(progress)
         discuss.alignment = .left; discuss.font = .systemFont(ofSize: 15)
         discuss.cell?.wraps = true; discuss.cell?.lineBreakMode = .byTruncatingTail
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     override func layout() {
         super.layout(); checkbox.frame = NSRect(x: 4, y: 4, width: 44, height: 44)
-        discuss.frame = NSRect(x: 48, y: 4, width: bounds.width - 60, height: 28)
+        discuss.frame = NSRect(x: 48, y: 4, width: bounds.width - (generating ? 84 : 60), height: 28)
+        progress.frame = NSRect(x: bounds.width - 29, y: 26, width: 16, height: 16)
         stateLabel.frame = NSRect(x: 60, y: 34, width: bounds.width - 72, height: 18)
     }
     override func draw(_ dirtyRect: NSRect) {
@@ -72,9 +84,10 @@ final class ExperienceTable: NSTableView {
     var prompt: EditorText { editor?.promptText ?? manualPrompt }
     let sourceField = NSTextField()
     let send = ActionButton(title: "整理", symbol: "sparkles", primary: true, target: nil, action: nil)
-    let manual = ActionButton(title: "手动填写", symbol: nil, target: nil, action: nil)
-    let automatic = ActionButton(title: "原文或链接", symbol: nil, target: nil, action: nil)
-    private let sourceBox = SurfaceView(color: Theme.shell, radius: 9)
+    private let modes = ChoiceSegments(["原文或链接", "手动填写"])
+    var automatic: ActionButton { modes.buttons[0] }
+    var manual: ActionButton { modes.buttons[1] }
+    private let sourceBox = InputSurface(color: Theme.shell, radius: 9)
     private let sourceLabel = Theme.label("来源（可选）", size: 12, color: Theme.secondary)
     let inputError = Theme.label(size: 11, color: Theme.error), manualPromptError = Theme.label(size: 11, color: Theme.error)
     let generate = ActionButton(title: "生成所选", symbol: nil, target: nil, action: nil)
@@ -99,9 +112,9 @@ final class ExperienceTable: NSTableView {
         self.controller = controller; self.categories = categories; super.init(frame: .zero)
         [panel, content, completed, status, cancel, configure, generate, organize, backButton, send, add, cancelAdd].forEach(addSubview)
         [count, listScroll, selectedCount].forEach(panel.addSubview)
-        [heading, input, sourceBox, sourceLabel, promptHeading, manualPrompt, manual, automatic, inputError, manualPromptError].forEach(content.addSubview)
+        [heading, input, sourceBox, sourceLabel, promptHeading, manualPrompt, modes, inputError, manualPromptError].forEach(content.addSubview)
         inputError.isHidden = true; manualPromptError.isHidden = true
-        sourceBox.addSubview(sourceField); automatic.outlined = true; manual.outlined = true
+        sourceBox.addSubview(sourceField)
         input.text.delegate = self; manualPrompt.text.delegate = self
         sourceField.delegate = self
         sourceField.font = .systemFont(ofSize: 13); sourceField.textColor = Theme.secondary
@@ -115,8 +128,11 @@ final class ExperienceTable: NSTableView {
         status.maximumNumberOfLines = 2; status.lineBreakMode = .byWordWrapping
         configure.toolTip = "配置 OpenAI API key"; configure.setAccessibilityLabel("配置 OpenAI API key")
         send.onPress = { [weak self] in self?.submitInput() }
-        manual.onPress = { [weak self] in self?.clearInputErrors(); self?.controller.beginManual() }
-        automatic.onPress = { [weak self] in self?.clearInputErrors(); self?.controller.beginAutomatic() }
+        modes.onSelect = { [weak self] index in
+            guard let self else { return }
+            self.clearInputErrors()
+            if index == 1 { self.controller.beginManual() } else { self.controller.beginAutomatic() }
+        }
         cancel.onPress = { [weak controller] in controller?.cancel() }
         [generate, backButton, add, cancelAdd, cancel].forEach { $0.outlined = true }
         add.onPress = { [weak self] in
@@ -164,7 +180,8 @@ final class ExperienceTable: NSTableView {
         let item = controller.session.items[row], cell = ExperienceRowCell()
         cell.checkbox.checked = item.selected; cell.checkbox.isEnabled = !controller.saving
         cell.checkbox.setAccessibilityLabel("选择用于生成：" + item.title)
-        cell.stateLabel.stringValue = controller.isGenerating(item.id) ? "生成中" : controller.failed && controller.failedIDs.contains(item.id) ? "失败，可重试" : item.confirmed == true ? "已确认" : item.suggestion != nil ? "有新建议" : item.candidate?.prompt.isEmpty == false ? "待确认" : "未生成"
+        cell.generating = controller.isGenerating(item.id)
+        cell.stateLabel.stringValue = cell.generating ? "生成中" : controller.failed && controller.failedIDs.contains(item.id) ? "失败，可重试" : item.confirmed == true ? "已确认" : item.suggestion != nil ? "有新建议" : item.candidate?.prompt.isEmpty == false ? "待确认" : "未生成"
         cell.discuss.title = item.candidate?.title.isEmpty == false ? item.candidate!.title : item.title
         cell.discuss.toolTip = cell.discuss.title; cell.active = !showingInput && controller.session.currentID == item.id
         cell.discuss.setAccessibilityLabel("查看经验：" + item.title); cell.discuss.isEnabled = !controller.saving
@@ -219,16 +236,17 @@ final class ExperienceTable: NSTableView {
         let empty = session.items.isEmpty && !initial, intake = session.intake
         let manualMode = initial && controller.isManualEntry
         panel.isHidden = session.items.isEmpty; content.isHidden = !initial
-        [heading, input, sourceBox, sourceLabel, send, automatic].forEach { $0.isHidden = !initial }
+        [heading, input, sourceBox, sourceLabel, send, modes].forEach { $0.isHidden = !initial }
         [promptHeading, manualPrompt].forEach { $0.isHidden = !manualMode }
-        manual.isHidden = !initial; manual.selectedStyle = manualMode; automatic.selectedStyle = !manualMode
+        modes.selectedIndex = manualMode ? 1 : 0
         completed.isHidden = !empty
         completed.stringValue = completedCount > 0 ? "已保存 \(completedCount) 条经验" : "没有待整理的经验"
         if initial, input.text.string != intake.input { input.text.string = intake.input; input.text.undoManager?.removeAllActions() }
         if initial, manualPrompt.text.string != (intake.manualPrompt ?? "") { manualPrompt.text.string = intake.manualPrompt ?? ""; manualPrompt.text.undoManager?.removeAllActions() }
         if initial, sourceField.stringValue != intake.origin.source { sourceField.stringValue = intake.origin.source }
         heading.stringValue = manualMode ? "作者原文" : "作者原文或链接"
-        send.title = controller.identifying ? "取消识别" : manualMode ? "继续编辑" : "识别经验"
+        send.icon(controller.identifying ? "stop.fill" : manualMode ? "chevron.right" : "sparkles",
+                  controller.identifying ? "取消识别" : manualMode ? "继续编辑" : "识别经验")
         if let current, displayedID != current.id || displayedCandidate != current.candidate {
             let c = current.candidate
             let entry = PromptEntry(id: current.id, categoryID: c?.categoryID ?? "", title: c?.title ?? current.title,
@@ -253,7 +271,9 @@ final class ExperienceTable: NSTableView {
         editor?.isHidden = initial; editor?.removeExperience.isEnabled = !controller.saving
         editor?.generateButton.isEnabled = !controller.saving && (!controller.busy || controller.isGenerating(current?.id))
         let generatingCurrent = controller.isGenerating(current?.id)
-        editor?.generateButton.title = generatingCurrent ? "取消生成" : current?.suggestion != nil ? "查看新建议" : current?.candidate?.prompt.isEmpty == false ? "重新生成" : "OpenAI 生成"
+        let hasSuggestion = current?.suggestion != nil
+        editor?.generateButton.icon(generatingCurrent ? "stop.fill" : hasSuggestion ? "doc.text.magnifyingglass" : "sparkles",
+            generatingCurrent ? "取消生成" : hasSuggestion ? "查看新建议" : current?.candidate?.prompt.isEmpty == false ? "重新生成" : "OpenAI 生成")
         count.stringValue = "识别出的经验"
         selectedCount.stringValue = "已勾选 \(session.selected.count) / \(session.items.count)"
         status.stringValue = controller.status; status.textColor = controller.failed ? Theme.error : Theme.secondary
@@ -266,14 +286,15 @@ final class ExperienceTable: NSTableView {
         organize.isEnabled = current != nil && !controller.busy && !controller.saving && current?.confirmed != true
         organize.title = current?.confirmed == true ? "已确认" : session.items.last?.id == current?.id ? "确认此条" : "确认并下一条"
         [generate, organize].forEach { $0.isHidden = initial || empty }
-        add.title = empty ? "继续添加" : "添加经验"; add.isHidden = initial; add.isEnabled = !controller.saving
+        add.icon("plus", empty ? "继续添加" : "添加经验"); add.isHidden = initial; add.isEnabled = !controller.saving
         add.primary = empty
-        backButton.title = empty ? "查看内容库" : "返回内容库"
+        backButton.icon("chevron.left", empty ? "查看内容库" : "返回内容库")
+        cancelAdd.icon("xmark", "取消添加")
         backButton.isHidden = initial && session.items.isEmpty
         cancelAdd.isHidden = !initial || session.addition == nil; cancelAdd.isEnabled = !controller.saving
-        cancel.title = controller.identifying ? "停止识别" : "停止生成"
+        cancel.icon("stop.fill", controller.identifying ? "停止识别" : "停止生成")
         cancel.isHidden = !controller.busy || (initial && controller.identifying) || (!initial && generatingCurrent)
-        configure.isHidden = empty
+        configure.isHidden = empty; if ReviewSession.isolated { configure.isEnabled = false }
         input.text.isEditable = !controller.saving; manualPrompt.text.isEditable = !controller.saving
         sourceField.isEditable = !controller.busy && !controller.saving
         needsLayout = true; layoutSubtreeIfNeeded()
@@ -293,18 +314,17 @@ final class ExperienceTable: NSTableView {
         cancel.frame = NSRect(x: w - 116, y: h + 12, width: 68, height: 36)
         let statusX: CGFloat = hasItems ? 144 : 0
         status.frame = NSRect(x: statusX, y: h + 12, width: max(80, w - statusX - (initial ? 408 : 436)), height: 36)
-        backButton.frame = NSRect(x: 0, y: h + 12, width: 128, height: 40)
+        backButton.frame = NSRect(x: 0, y: h + 12, width: 40, height: 40)
         if hasItems {
-            count.frame = NSRect(x: 16, y: 20, width: left - 138, height: 24)
-            add.frame = NSRect(x: left - 114, y: 12, width: 102, height: 36)
+            count.frame = NSRect(x: 16, y: 20, width: left - 72, height: 24)
+            add.frame = NSRect(x: left - 48, y: 12, width: 36, height: 36)
             listScroll.frame = NSRect(x: 8, y: 58, width: left - 16, height: h - 108)
             table.tableColumns.first?.width = listScroll.contentSize.width
             selectedCount.frame = NSRect(x: 16, y: h - 36, width: left - 32, height: 20)
         }
         if initial {
             let col = manualMode ? (cw - 76) / 2 : cw - 56
-            automatic.frame = NSRect(x: 28, y: 24, width: 128, height: 40)
-            manual.frame = NSRect(x: 164, y: 24, width: 128, height: 40)
+            modes.frame = NSRect(x: 28, y: 24, width: 264, height: 40)
             heading.frame = NSRect(x: 28, y: 80, width: col, height: 20)
             input.frame = NSRect(x: 28, y: 106, width: col, height: h - (manualMode ? 224 : 216) - (inputError.isHidden ? 0 : 20))
             sourceLabel.frame = NSRect(x: 28, y: h - (manualMode ? 102 : 94), width: cw - 56, height: 20)
@@ -314,21 +334,21 @@ final class ExperienceTable: NSTableView {
             manualPrompt.frame = NSRect(x: col + 48, y: 106, width: col, height: h - 224 - (manualPromptError.isHidden ? 0 : 20))
             inputError.frame = NSRect(x: 28, y: input.frame.maxY + 2, width: col, height: 16)
             manualPromptError.frame = NSRect(x: col + 48, y: manualPrompt.frame.maxY + 2, width: col, height: 16)
-            send.frame = NSRect(x: w - 144, y: h + 16, width: 144, height: 40)
-            cancelAdd.frame = NSRect(x: w - 248, y: h + 16, width: 92, height: 40)
-            let keyX = w - (cancelAdd.isHidden ? 192 : 292)
+            send.frame = NSRect(x: w - 40, y: h + 16, width: 40, height: 40)
+            cancelAdd.frame = NSRect(x: w - 92, y: h + 16, width: 40, height: 40)
+            let keyX = w - (cancelAdd.isHidden ? 88 : 140)
             configure.frame = NSRect(x: keyX, y: h + 18, width: 36, height: 36)
-            cancel.frame = NSRect(x: keyX - 92, y: h + 16, width: 80, height: 40)
+            cancel.frame = NSRect(x: keyX - 52, y: h + 16, width: 40, height: 40)
         } else if hasItems {
             generate.frame = NSRect(x: w - 312, y: h + 12, width: 128, height: 40)
             organize.frame = NSRect(x: w - 172, y: h + 12, width: 172, height: 40)
             configure.frame = NSRect(x: w - 356, y: h + 14, width: 36, height: 36)
-            cancel.frame = NSRect(x: w - 436, y: h + 14, width: 72, height: 36)
+            cancel.frame = NSRect(x: w - 404, y: h + 14, width: 36, height: 36)
         } else {
             let textWidth = (completed.stringValue as NSString).size(withAttributes: [.font: completed.font!]).width
             completed.frame = NSRect(x: 0, y: 20, width: ceil(textWidth) + 12, height: 40)
-            add.frame = NSRect(x: completed.frame.maxX + 24, y: 20, width: 124, height: 40)
-            backButton.frame = NSRect(x: add.frame.maxX + 12, y: 20, width: 124, height: 40)
+            add.frame = NSRect(x: completed.frame.maxX + 24, y: 20, width: 40, height: 40)
+            backButton.frame = NSRect(x: add.frame.maxX + 12, y: 20, width: 40, height: 40)
         }
     }
 }

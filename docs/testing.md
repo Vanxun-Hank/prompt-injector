@@ -1,5 +1,32 @@
 # 客户端回归测试套件
 
+## 2026-12-12 · 原生 UI 审查
+
+基于 `9a1df56` 的未发布工作树。交互包 `20261212T040742Z`、原生交互层和视觉层的源码指纹一致，前缀为 `0b260502723c`。以下运行结果均通过。每层有重复覆盖，不能将各层相加。
+
+| 层级 | 本轮结果 | artifacts/tests 下的运行目录 |
+| --- | --- | --- |
+| fast | 151 Swift、8 Python | `20261212T040854.341995Z` |
+| merge | 154 Swift、8 Python | `20261212T040909.074865Z` |
+| desktop | 226 项原生检查 | `20261212T040709.530241Z` |
+| visual | 282 项检查，含 56 张原生截图 | `20261212T040800.584928Z` |
+
+用 `PROMPT_INJECTOR_REVIEW=1 PROMPT_INJECTOR_SIGN_IDENTITY=- python3 scripts/test-suite.py --tier visual` 重跑截图，结果保留在当次目录的 `ui/`。复查五种分类的字形中线时运行 `swift test --filter CategoryAlignmentTests`。按键状态、阅读位置和宽度连续性见 `InterfaceLayoutTests`。分段改向、减少动态效果、449 与 450 pt 浮窗、1379 与 1380 pt 管理窗口、复制保留错误和生成取消由原生层验证。
+
+### 构建独立交互包
+
+```sh
+review_dir="$(mktemp -d "$TMPDIR/PromptInjectorReview.XXXXXX")" &&
+PROMPT_INJECTOR_REVIEW=1 PROMPT_INJECTOR_SIGN_IDENTITY=- \
+PROMPT_INJECTOR_BUILD_DIR="$review_dir/build" \
+PROMPT_INJECTOR_APP_OUTPUT="$review_dir/Prompt Injector Review.app" \
+bash scripts/build-app.sh
+```
+
+打开有 `PIReview` 标记的审查包即可持续交互。只指定输出目录不提供隔离。命令行也可使用 `--verify-ui --qa-interactive`。仅传 `--verify-ui` 仍会自动验证并结束。前台用 ⇧⌘L 切换浮窗，⌘, 打开管理。应用内的完整 Prompt 复制使用独立剪贴板，插入和开启权限按钮只显示模拟失败。可在原文框输入 `https://example.com` 以载入固定两条样例，无网络请求。自由输入的原文若与固定响应不符，会触发原文一致性校验。
+
+Computer Use 在隔离交互包中验证搜索、视图切换、卡片拖出取消、三段阅读、原位编辑和分类弹层、生成取消与再生成、确认下一条、浮窗三级页面和模拟失败后的复制。长文切换前后滚动条读数均为 0.112040。独立截图来自原生视觉层。边缘拖动未实际改变浮窗尺寸，悬停提示停留与连续拖动需人工复核。未验证真实外部插入、权限修改或在线模型。
+
 ## 2026-11-27 · 每周精选
 
 `swift test --filter WeeklyDigestTests` 定向验证周界、Atom 与去重、OpenAI 请求格式、搜索引用与时间、额度错误、SQLite 重开与并发认领，以及两个尺寸的 0／1／2／3 张。完整套件通过 **139 Swift／8 Python／245 原生检查／51 张截图**，其中 6 张为每周精选，画板为 1440 × 960 和 1100 × 720。构建 `20261126T181551Z`，报告 `artifacts/tests/20261126T181533.035034Z/summary.json`。并发认领补验的合并层报告为 `artifacts/tests/20261126T181643.732307Z/summary.json`。

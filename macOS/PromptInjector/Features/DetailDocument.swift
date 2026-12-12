@@ -3,9 +3,9 @@ import AppKit
 /// One quiet container, separated by rules rather than a stack of individual cards.
 final class DetailDocument: NSView {
     override var isFlipped: Bool { true }
-    let heading = NSTextView()
+    let heading = ReviewSession.textView()
     let box = NSView()
-    let promptTextView = NSTextView()
+    let promptTextView = ReviewSession.textView()
     let segments = ChoiceSegments(["Prompt", "经验与来源"])
     let bodyScroll = NSScrollView()
     private let sectionHost = FlippedView()
@@ -14,6 +14,11 @@ final class DetailDocument: NSView {
     private var sections: [(NSTextField, NSTextView)] = []
     private var rules: [PassiveView] = []
     private var arranging = false
+    private var positions = ReadingPositions()
+    var shortError = false
+    var compact = false {
+        didSet { if oldValue != compact, let entry { setEntry(entry) } }
+    }
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -33,13 +38,15 @@ final class DetailDocument: NSView {
         box.addSubview(bodyScroll); addSubview(segments)
         segments.onSelect = { [weak self] _ in
             guard let self, let entry = self.entry else { return }
+            let y = self.positions.switchTo(self.segments.selectedIndex, leaving: self.bodyScroll.contentView.bounds.minY)
+            PageTransition.fade(self.bodyScroll, duration: 0.12)
             self.setEntry(entry)
-            self.bodyScroll.contentView.scroll(to: .zero)
+            self.bodyScroll.restoreReadingPosition(y)
             self.window?.makeFirstResponder(self.activeTextView)
         }
         for name in ["原始经验", "来源", "解释", "Prompt"] {
             let label = Theme.label(name, size: 12, weight: .medium, color: Theme.secondary)
-            let text = name == "Prompt" ? promptTextView : NSTextView()
+            let text = name == "Prompt" ? promptTextView : ReviewSession.textView()
             configure(text)
             text.setAccessibilityLabel(name)
             sectionHost.addSubview(label); sectionHost.addSubview(text)
@@ -62,7 +69,10 @@ final class DetailDocument: NSView {
         text.focusRingType = .none
     }
     func setEntry(_ entry: PromptEntry) {
-        if self.entry?.id != entry.id { segments.selectedIndex = 0 }
+        let changed = self.entry?.id != entry.id
+        let y = changed ? 0 : bodyScroll.contentView.bounds.minY
+        positions.select(entry.id)
+        if changed { segments.selectedIndex = 0 }
         self.entry = entry
         heading.textStorage?.setAttributedString(Theme.body(entry.title, size: 18, lineHeight: 26, weight: .medium))
         heading.toolTip = entry.title
@@ -72,16 +82,17 @@ final class DetailDocument: NSView {
             if hidden {
                 if !view.string.isEmpty { view.string = "" }
             } else {
-                view.textStorage?.setAttributedString(body(text, size: 13, fencedCode: index == 3))
+                view.textStorage?.setAttributedString(body(text, size: compact ? 13 : 14, fencedCode: index == 3))
             }
             sections[index].0.isHidden = hidden || index == 3
             sections[index].1.isHidden = hidden
         }
         arrange(width: frame.width)
+        bodyScroll.restoreReadingPosition(y)
     }
     private func body(_ text: String, size: CGFloat, weight: NSFont.Weight = .regular, color: NSColor = Theme.text, fencedCode: Bool = false) -> NSAttributedString {
         let paragraph = NSMutableParagraphStyle()
-        paragraph.minimumLineHeight = 22; paragraph.maximumLineHeight = 22; paragraph.lineBreakMode = .byCharWrapping
+        paragraph.minimumLineHeight = compact ? 22 : 24; paragraph.maximumLineHeight = paragraph.minimumLineHeight; paragraph.lineBreakMode = .byCharWrapping
         let plain: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: size, weight: weight), .foregroundColor: color, .paragraphStyle: paragraph]
         guard fencedCode, text.contains("```") else { return NSAttributedString(string: text, attributes: plain) }
         var codeStyle = plain
@@ -110,14 +121,16 @@ final class DetailDocument: NSView {
         arranging = true
         defer { arranging = false }
         let height = height ?? max(173, frame.height)
-        let compact = width < 400, gap: CGFloat = compact ? 8 : 12
+        let oldY = bodyScroll.contentView.bounds.minY
+        let gap: CGFloat = compact ? 8 : 12
         let titleHeight = min(52, max(26, position(heading, x: 0, y: 0, width: width)))
         heading.frame.size.height = titleHeight
         let tabsY = titleHeight + gap
         segments.frame = NSRect(x: 0, y: tabsY, width: min(280, width), height: 34)
         let boxY = segments.frame.maxY + gap
         box.frame = NSRect(x: 0, y: boxY, width: width, height: max(40, height - boxY))
-        bodyScroll.frame = NSRect(x: 16, y: 16, width: max(40, width - 32), height: max(20, box.bounds.height - 32))
+        let inset: CGFloat = shortError ? 8 : compact && titleHeight > 32 ? 12 : 16
+        bodyScroll.frame = NSRect(x: 16, y: inset, width: max(40, width - 32), height: max(20, box.bounds.height - 2 * inset))
         var y: CGFloat = 0
         var ruleIndex = 0
         let visible = sections.filter { !$0.1.isHidden }
@@ -135,5 +148,6 @@ final class DetailDocument: NSView {
         rules.dropFirst(ruleIndex).forEach { $0.isHidden = true }
         sectionHost.setFrameSize(NSSize(width: bodyScroll.contentSize.width, height: y))
         setFrameSize(NSSize(width: width, height: height))
+        if oldY > 0 { bodyScroll.restoreReadingPosition(oldY) }
     }
 }

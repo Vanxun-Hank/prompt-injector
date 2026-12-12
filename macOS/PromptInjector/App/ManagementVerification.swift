@@ -5,9 +5,7 @@ extension AppDelegate {
     @MainActor func verifyManagement(output: String, captures: Bool) async -> [[String: Any]] {
         guard CommandLine.arguments.contains("--verify-ui"), let controller, let directory = verificationDatabaseDirectory else { return [["name": "management/isolated-database", "passed": false]] }
         var checks: [[String: Any]] = []
-        let pasteboard = NSPasteboard.general
-        let previousClipboard = pasteboard.pasteboardItems?.map { item in item.types.compactMap { type in item.data(forType: type).map { (type, $0) } } } ?? []
-        var copiedChangeCount: Int?
+        let pasteboard = ReviewSession.clipboard
         func check(_ name: String, _ passed: Bool) { checks.append(["name": name, "passed": passed]) }
         @MainActor func until(_ condition: () -> Bool, line: Int = #line) async {
             for _ in 0..<300 { if condition() { return }; try? await Task.sleep(nanoseconds: 10_000_000) }
@@ -67,7 +65,42 @@ extension AppDelegate {
         check("management/initial-real-library", manager.root.libraryView.items.count == 7)
         check("assets/all-figma-assets-load", ["Logo", "Grid", "List", "ExternalLink", "Chart", "Search", "Plus", "Down", "Copy", "Edit", "Check", "Back", "Close", "Insert", "Chevron", "Status", "Dot-requirements", "Dot-coding", "Dot-debugging", "Dot-review", "Dot-release", "MenuBar", "AppIcon"].allSatisfy { DesignAssets.image($0, template: false)?.size.width ?? 0 > 0 })
         await capture("management-library")
+        // Test a real linked source, independently of the seeded cards with no URL.
+        let linked = ManagementCard()
+        linked.set(ManagedSummary(summary: .init(id: "review-link", categoryID: "coding", title: "标题", summary: "简述"),
+                                  source: "https://github.com/example/demo"), categories: PromptCategory.initial)
+        // hitTest expects a point in superview coordinates. Use the same flipped
+        // parent as the collection instead of an unattached view in screen space.
+        let host = FlippedView(frame: NSRect(x: 0, y: 0, width: 400, height: 200))
+        manager.root.addSubview(host)
+        host.addSubview(linked.view)
+        linked.view.frame = NSRect(x: 12, y: 10, width: 376, height: 178)
+        linked.viewDidLayout()
+        let sourceFrame = linked.source.frame
+        let arrow = linked.view.convert(NSPoint(x: sourceFrame.maxX - 12, y: sourceFrame.midY), to: host)
+        let body = linked.view.convert(NSPoint(x: 240, y: 50), to: host)
+        check("hit/source-includes-arrow", linked.source.isEnabled && host.hitTest(host.convert(arrow, to: manager.root)) === linked.source)
+        check("hit/card-excludes-source", host.hitTest(host.convert(body, to: manager.root)) === linked.view)
+        host.removeFromSuperview()
+        let icon = manager.root.newButton
+        if let entered = NSEvent.enterExitEvent(with: .mouseEntered, location: .zero, modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+            eventNumber: 0, trackingNumber: 0, userData: nil) {
+            icon.mouseEntered(with: entered)
+            await capture("management-add-hover")
+            icon.isHighlighted = true
+            await capture("management-add-pressed")
+            icon.isHighlighted = false
+            icon.mouseExited(with: entered)
+        }
         check("v7/grid-default-and-three-columns", manager.root.libraryView.presentation == .grid && manager.root.libraryView.grid.columnCount == 3 && manager.selectedEntry == nil)
+        let add = manager.root.newButton
+        check("icons/add-compact", add.title.isEmpty && add.image != nil && add.toolTip == "新增经验" && add.frame.width == 40)
+        window.makeFirstResponder(manager.root.search.field)
+        manager.root.search.updateFocus()
+        check("focus/search", manager.root.search.focused)
+        await capture("management-search-focus")
+        window.makeFirstResponder(nil)
         let weeklyPeriod = WeeklyPeriod.previous(to: Date())
         let weeklyIssue = WeeklyFixture.issue(period: weeklyPeriod, count: 3)
         check("weekly/assets-load", ["WeeklyExternal", "WeeklyDigest", "WeeklyPrevious", "WeeklyNext"].allSatisfy {
@@ -180,6 +213,34 @@ extension AppDelegate {
         check("management/reopen-preserves-fields-and-id", loaded == initial)
         let reading = manager.root.libraryView
         check("reading/prompt-only-verbatim", reading.document.text.string == initial.prompt)
+        let segments = reading.segments
+        segments.layoutSubtreeIfNeeded()
+        let reduce = segments.reduceMotion
+        segments.reduceMotion = { false }
+        let startX = segments.buttons[0].frame.midX
+        let endX = segments.buttons[2].frame.midX
+        segments.selectedIndex = 2
+        CATransaction.flush()
+        try? await Task.sleep(nanoseconds: 65_000_000)
+        let midX = segments.indicatorX
+        check("segments/visible-motion", segments.sliding && midX > startX && midX < endX)
+        segments.selectedIndex = 0
+        let redirectX = segments.indicatorX
+        check("segments/redirect", segments.sliding && abs(redirectX - midX) < 30)
+        try? await Task.sleep(nanoseconds: 166_000_000)
+        check("segments/no-overshoot", abs(segments.indicatorX - startX) < 16)
+        segments.reduceMotion = { true }
+        segments.selectedIndex = 2
+        check("segments/reduced-motion", !segments.sliding)
+        segments.selectedIndex = 0
+        segments.reduceMotion = reduce
+        CATransaction.flush()
+        for _ in 0..<10 {
+            if abs(segments.indicatorX - startX) < 1 { break }
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        check("segments/settled-on-label", abs(segments.indicatorX - startX) < 1)
+        checks.append(["name": "segments/geometry", "passed": startX < endX, "from": startX, "during": midX, "to": endX])
         reading.segments.buttons[1].performClick(nil)
         check("reading/original-source-verbatim", reading.document.text.string == initial.source + "\n\n" + initial.originalExperience)
         await capture("management-reading-original")
@@ -187,13 +248,11 @@ extension AppDelegate {
         check("reading/explanation-only", reading.document.text.string == initial.explanation)
         await capture("management-reading-explanation")
         manager.root.libraryView.copyButton.performClick(nil)
-        copiedChangeCount = pasteboard.changeCount
-        check("management/copy-full-current-prompt", NSPasteboard.general.string(forType: .string) == initial.prompt)
+        check("management/copy-full-current-prompt", ReviewSession.clipboard.string(forType: .string) == initial.prompt)
         check("management/icon-copy-feedback", reading.copyButton.title.isEmpty && reading.copyButton.toolTip == "已复制完整 Prompt")
         var copiesFullPrompt = true
         for index in 0..<3 {
             reading.segments.buttons[index].performClick(nil); reading.copyButton.performClick(nil)
-            copiedChangeCount = pasteboard.changeCount
             copiesFullPrompt = copiesFullPrompt && pasteboard.string(forType: .string) == initial.prompt
         }
         check("management/copy-all-reading-tabs", copiesFullPrompt)
@@ -208,6 +267,15 @@ extension AppDelegate {
             editing.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: editing.titleField))
             let changed = editing.value
             await capture("management-inline-editor")
+            let picker = editing.categoryButton
+            check("hit/category-arrow", picker.frame == picker.superview?.bounds &&
+                picker.superview?.hitTest(picker.superview!.convert(NSPoint(x: picker.bounds.maxX - 14, y: 22), to: picker.superview?.superview)) === picker)
+            check("icons/edit-save", manager.root.saveButton.image != nil && manager.root.saveButton.title.isEmpty &&
+                  manager.root.saveButton.toolTip == "保存修改" && manager.root.cancelButton.toolTip == "取消")
+            for width: CGFloat in [1379, 1380] {
+                window.setContentSize(NSSize(width: width, height: 850)); manager.root.layoutSubtreeIfNeeded()
+                check("layout/list-\(Int(width))", abs(manager.root.libraryView.preview.frame.minX - 350) < 1)
+            }
             check("v7/edit-stays-in-preview", editing.inlineMode && editing.superview === manager.root.libraryView.preview)
             window.setContentSize(NSSize(width: 1100, height: 720)); await capture("management-inline-minimum")
             check("v7/inline-minimum-fields-fit", editing.frame == manager.root.libraryView.preview.bounds && editing.content.bounds.contains(editing.promptText.frame) && manager.root.bounds.contains(manager.root.saveButton.convert(manager.root.saveButton.bounds, to: manager.root)))
@@ -234,7 +302,7 @@ extension AppDelegate {
             var askedID: String?
             manager.confirmDeletion = { askedID = $0.id; return false }
             reading.deleteButton.performClick(nil); manager.confirmDeletion = originalConfirm
-            reading.copyButton.performClick(nil); copiedChangeCount = pasteboard.changeCount
+            reading.copyButton.performClick(nil)
             let valid = askedID == initial.id && pasteboard.string(forType: .string) == entry?.prompt
             reading.editButton.performClick(nil); await until { manager.root.editor?.id == initial.id }
             check("management/direct-actions-\(name)", valid && manager.root.editor?.inlineMode == true)
@@ -297,7 +365,7 @@ extension AppDelegate {
                 await until { !controller.launcher.isLoading }
                 check("categories/sixth-launcher-full-prompt", controller.launcher.currentEntry == saved)
                 // The external target remains simulated; this only checks the existing local copy/usage path.
-                manager.root.libraryView.copyButton.performClick(nil); copiedChangeCount = pasteboard.changeCount
+                manager.root.libraryView.copyButton.performClick(nil)
                 manager.showStatistics()
                 await until { manager.root.dashboard?.currentSummary.categoryCounts[saved.categoryID] == 1 }
                 check("categories/sixth-statistics", manager.root.dashboard?.currentSummary.categoryCounts[saved.categoryID] == 1)
@@ -361,12 +429,6 @@ extension AppDelegate {
         check("management/fullscreen-close-saves-draft", (try? draftRepository.editorDraft()?.entry.prompt) == "全屏关闭回归测试草稿")
         NotificationCenter.default.removeObserver(entered); NotificationCenter.default.removeObserver(exited)
         backdrop.orderOut(nil); management = nil
-        if pasteboard.changeCount == copiedChangeCount {
-            pasteboard.clearContents()
-            pasteboard.writeObjects(previousClipboard.map { values -> NSPasteboardItem in
-                let item = NSPasteboardItem(); values.forEach { item.setData($0.1, forType: $0.0) }; return item
-            })
-        }
         return checks
     }
 }

@@ -67,6 +67,7 @@ extension AppDelegate {
                 v.table.selectRowIndexes(IndexSet(integer: 2), byExtendingSelection: false)
                 await key(36)
                 check(name + "/return-enters-list", v.navigation.page == .entries("debugging"))
+                check(name + "/count-placement", v.compactCount.isHidden == (size.width >= 450) && v.intro.isHidden == (size.width < 450))
                 check(name + "/list-header-separated", v.listScroll.frame.maxY <= v.intro.frame.minY)
                 await settle(); await capture(name + "-list")
                 v.table.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
@@ -121,18 +122,10 @@ extension AppDelegate {
             await key(36, [.command])
             check("keyboard/command-return-routes-current-prompt", routedPrompt == v.currentEntry?.prompt && routedPrompt != nil)
             v.onInsert = originalInsert
-            let pasteboard = NSPasteboard.general
-            let backup = pasteboard.pasteboardItems?.map { item in item.types.compactMap { type in item.data(forType: type).map { (type, $0) } } } ?? []
+            let pasteboard = ReviewSession.clipboard
+            check("copy/private-buffer", pasteboard.name != .general)
             v.copyPrompt()
-            let copiedChangeCount = pasteboard.changeCount
             check("copy/actual-pasteboard", pasteboard.string(forType: .string) == v.currentEntry?.prompt)
-            if pasteboard.changeCount == copiedChangeCount {
-                pasteboard.clearContents()
-                let items = backup.map { values -> NSPasteboardItem in
-                    let item = NSPasteboardItem(); values.forEach { item.setData($0.1, forType: $0.0) }; return item
-                }
-                pasteboard.writeObjects(items)
-            }
             window.setContentSize(NSSize(width: 360, height: 300)); v.layoutSubtreeIfNeeded()
             v.detailDocument.bodyScroll.contentView.scroll(to: NSPoint(x: 0, y: 50)); v.remember()
             v.goBack(); await ready(); v.navigate(to: .detail("debugging", "debug-root-cause"), animate: false); await ready()
@@ -154,6 +147,17 @@ extension AppDelegate {
             window.contentView = stress; window.setContentSize(NSSize(width: 360, height: 300)); window.center()
             stress.navigate(to: .detail("debugging", "stress"), animate: false)
             await ready(stress); await settle(); await capture("minimum-long-content")
+            let document = stress.detailDocument
+            document.bodyScroll.restoreReadingPosition(42)
+            document.segments.buttons[1].performClick(nil)
+            document.bodyScroll.restoreReadingPosition(24)
+            document.segments.buttons[0].performClick(nil)
+            check("reading/launcher-restores-prompt", abs(document.bodyScroll.contentView.bounds.minY - 42) < 2)
+            for width: CGFloat in [449, 450, 360] {
+                window.setContentSize(NSSize(width: width, height: 300)); stress.layoutSubtreeIfNeeded()
+                let font = document.promptTextView.textStorage?.attribute(.font, at: 0, effectiveRange: nil) as? NSFont
+                check("layout/reading-\(Int(width))", font?.pointSize == (width < 450 ? 13 : 14))
+            }
             if let container = stress.textView.textContainer, let layout = stress.textView.layoutManager {
                 layout.ensureLayout(for: container)
                 check("layout/long-content-no-horizontal-overflow", layout.usedRect(for: container).maxX <= container.containerSize.width + 1)
@@ -173,6 +177,22 @@ extension AppDelegate {
             v.showFeedback("需要辅助功能权限。", error: true, permission: true, persist: true)
             check("error/permission-disables-insert-preserves-copy", !v.insertButton.isEnabled && v.copyButton.isEnabled)
             await settle(); await capture("minimum-permission-error")
+            check("layout/short-error", v.footer.frame.height == 64 && v.feedback.frame.maxX < v.copyButton.frame.minX)
+            v.copyPrompt(); v.layoutSubtreeIfNeeded()
+            check("copy/permission-retained", v.insertionFailure == .permission && !v.permissionButton.isHidden &&
+                  !v.feedback.isHidden && !v.insertButton.isEnabled && v.copyButton.toolTip == "已复制完整 Prompt" &&
+                  pasteboard.string(forType: .string) == v.currentEntry?.prompt)
+            await capture("minimum-copy-recovery")
+            // Wait for the reset task itself, allowing for the WindowServer and actor scheduling.
+            for _ in 0..<100 {
+                if v.copyButton.toolTip == "复制完整 Prompt" { break }
+                try? await Task.sleep(nanoseconds: 20_000_000)
+            }
+            check("copy/block-persists-after-reset", v.insertionFailure == .permission && !v.permissionButton.isHidden)
+            check("copy/checkmark-resets", v.copyButton.toolTip == "复制完整 Prompt" && !v.permissionButton.isHidden)
+            v.showFeedback("无法确认原输入框中的内容是否发生变化，请回到原输入框后重新唤起浮窗，再尝试插入。", error: true, persist: true)
+            v.layoutSubtreeIfNeeded()
+            check("layout/long-error", v.footer.frame.height >= 104 && v.feedback.frame.minY >= v.copyButton.frame.maxY)
             v.setInsertionFailure(.targetLost)
             v.showFeedback("原输入框已失效，请重新唤起。", error: true, persist: true)
             check("error/target-disables-insert-preserves-copy", !v.insertButton.isEnabled && v.copyButton.isEnabled)

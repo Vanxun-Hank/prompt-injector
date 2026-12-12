@@ -1,23 +1,27 @@
 import AppKit
 
 final class PromptRow: NSTableRowView {
-    var hovered = false { didSet { needsDisplay = true } }
+    var hovered = false { didSet { refresh(hovered ? 0.10 : 0.12) } }
+    var pressed = false { didSet { refresh(pressed ? 0 : 0.12) } }
+    override var isSelected: Bool { didSet { refresh(0) } }
     override var isEmphasized: Bool { get { true } set {} }
-    override func drawBackground(in dirtyRect: NSRect) {
-        if hovered && !isSelected {
-            Theme.band.setFill()
-            NSBezierPath(roundedRect: bounds, xRadius: 10, yRadius: 10).fill()
+    override func drawBackground(in dirtyRect: NSRect) {}
+    override func drawSelection(in dirtyRect: NSRect) {}
+    private func refresh(_ duration: Double) {
+        wantsLayer = true; layer?.cornerRadius = 10; layer?.borderWidth = 1
+        let fill = pressed ? Theme.hex(0x414141) : isSelected ? Theme.selection : hovered ? Theme.band : NSColor.clear
+        ControlFeedback.paint(layer, fill: fill, border: hovered ? Theme.hex(0x606060) : .clear, duration: duration)
+        // AppKit may set selection before the first cell exists.
+        if numberOfColumns > 0 {
+            (view(atColumn: 0) as? PromptCell)?.chevron.contentTintColor = hovered ? Theme.text : Theme.tertiary
         }
     }
-    override func drawSelection(in dirtyRect: NSRect) {
-        Theme.selection.setFill()
-        let path = NSBezierPath(roundedRect: bounds, xRadius: 10, yRadius: 10)
-        path.fill()
-    }
+    private var tracking: NSTrackingArea?
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        trackingAreas.forEach(removeTrackingArea)
-        addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self))
+        if let tracking { removeTrackingArea(tracking) }
+        let area = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self)
+        addTrackingArea(area); tracking = area
     }
     override func mouseEntered(with event: NSEvent) { hovered = true }
     override func mouseExited(with event: NSEvent) { hovered = false }
@@ -74,7 +78,35 @@ final class LauncherListHeader: NSView {
     override func mouseDown(with event: NSEvent) {}
 }
 
-final class PromptTable: NSTableView {
+/// Keep the keyboard selection until release. Leaving the original row cancels.
+class ClickTable: NSTableView {
+    private weak var heldRow: PromptRow?
+    private var heldIndex = -1
+    override func mouseDown(with event: NSEvent) {
+        let index = row(at: convert(event.locationInWindow, from: nil))
+        guard isEnabled, index >= 0,
+              delegate?.tableView?(self, shouldSelectRow: index) != false,
+              let item = rowView(atRow: index, makeIfNecessary: false) as? PromptRow else { return }
+        window?.makeFirstResponder(self)
+        heldRow = item; heldIndex = index; item.pressed = true
+    }
+    private func stillInside(_ event: NSEvent) -> Bool {
+        let point = convert(event.locationInWindow, from: nil)
+        return isEnabled && visibleRect.contains(point) && heldIndex >= 0 && heldIndex < numberOfRows &&
+            row(at: point) == heldIndex && rowView(atRow: heldIndex, makeIfNecessary: false) === heldRow
+    }
+    override func mouseDragged(with event: NSEvent) { heldRow?.pressed = stillInside(event) }
+    override func mouseUp(with event: NSEvent) {
+        let index = heldIndex
+        let commit = heldRow != nil && stillInside(event)
+        heldRow?.pressed = false; heldRow = nil; heldIndex = -1
+        guard commit, delegate?.tableView?(self, shouldSelectRow: index) != false else { return }
+        selectRowIndexes(IndexSet(integer: index), byExtendingSelection: false)
+        if let action { sendAction(action, to: target) }
+    }
+}
+
+final class PromptTable: ClickTable {
     var activate: (() -> Void)?
     override func keyDown(with event: NSEvent) {
         if event.keyCode == 36 && event.modifierFlags.intersection([.command, .control, .option]).isEmpty {
@@ -96,6 +128,7 @@ final class PromptTable: NSTableView {
     let header = DragHeader()
     let breadcrumb = Theme.label("Prompt Injector", size: 13, weight: .medium)
     let logo = LogoView(frame: .zero)
+    let compactCount = Theme.label(size: 11, color: Theme.tertiary)
     let intro = LauncherListHeader(frame: NSRect(x: 0, y: 0, width: 570, height: 32))
     let table = PromptTable()
     let contentHost = NSView()
@@ -127,7 +160,7 @@ final class PromptTable: NSTableView {
     init(library: PromptLibrary) {
         self.library = library
         super.init(frame: NSRect(x: 0, y: 0, width: 620, height: 520))
-        header.addSubview(backButton); header.addSubview(logo); header.addSubview(breadcrumb); header.addSubview(closeButton)
+        header.addSubview(backButton); header.addSubview(logo); header.addSubview(breadcrumb); header.addSubview(compactCount); header.addSubview(closeButton)
         backButton.toolTip = "返回（⇧Return / Esc）"; backButton.setAccessibilityLabel("返回上一级")
         closeButton.toolTip = "关闭浮窗"; closeButton.setAccessibilityLabel("关闭浮窗")
         insertButton.toolTip = "插入原输入框（⌘Return）"; insertButton.setAccessibilityLabel("插入 Prompt")
@@ -159,7 +192,7 @@ final class PromptTable: NSTableView {
         [hint, dismissHint, feedback, copyButton, insertButton, permissionButton].forEach(footer.addSubview)
         dismissHint.alignment = .right
         copyButton.outlined = true; insertButton.outlined = true
-        feedback.maximumNumberOfLines = 2
+        feedback.maximumNumberOfLines = 0
         feedback.lineBreakMode = .byWordWrapping
         separator.wantsLayer = true
         separator.layer?.backgroundColor = NSColor(white: 1, alpha: 0.08).cgColor
@@ -182,19 +215,35 @@ final class PromptTable: NSTableView {
             table.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<numberOfRows(in: table)))
         }
         let compact = w < 450, edge: CGFloat = compact ? 16 : 24
-        let hh: CGFloat = compact ? 52 : 56, fh: CGFloat = hasError ? 104 : compact ? 56 : 60
+        let hh: CGFloat = compact ? 52 : 56
+        let availableWidth = w - 2 * edge - 2
+        let single = compact && hasError && feedback.intrinsicContentSize.width <= availableWidth - 106 &&
+            !feedback.stringValue.contains("\n")
+        let messageHeight = ceil(feedback.cell?.cellSize(forBounds: NSRect(x: 0, y: 0, width: availableWidth,
+                                                                        height: 1_000)).height ?? 36)
+        let fh: CGFloat = hasError ? (single ? 64 : max(104, messageHeight + 68)) : (compact ? 56 : 60)
+        detailDocument.compact = compact
+        detailDocument.shortError = single
         header.frame = NSRect(x: 1, y: h - hh - 1, width: w - 2, height: hh)
         backButton.frame = NSRect(x: edge, y: (hh - 32) / 2, width: 32, height: 32)
         logo.frame = NSRect(x: edge, y: (hh - 24) / 2, width: 24, height: 24)
         closeButton.frame = NSRect(x: header.bounds.width - (compact ? 12 : 16) - 32, y: (hh - 32) / 2, width: 32, height: 32)
         let titleX = edge + (navigation.page == .categories ? 34 : 42)
-        Theme.placeLine(breadcrumb, in: NSRect(x: titleX, y: 0, width: max(60, header.bounds.width - titleX - 48), height: hh))
+        let merged = compact && currentEntry == nil && !listScroll.isHidden
+        compactCount.isHidden = !merged
+        intro.isHidden = merged || currentEntry != nil
+        compactCount.stringValue = intro.right.isEmpty ? intro.left : intro.left + "   " + intro.right
+        let countWidth = merged ? min(112, ceil(compactCount.intrinsicContentSize.width) + 6) : 0
+        let countX = header.bounds.width - 54 - countWidth
+        Theme.placeLine(compactCount, in: NSRect(x: countX, y: 0, width: countWidth, height: hh))
+        Theme.placeLine(breadcrumb, in: NSRect(x: titleX, y: 0, width: max(60, countX - titleX - 8), height: hh))
         let gap: CGFloat = compact ? 8 : 12
         let content = NSRect(x: edge + 1, y: fh + 2 + gap, width: w - 2 * edge - 2, height: max(80, h - hh - fh - 3 - 2 * gap))
         if contentHost.bounds.size != content.size { pageTransition.cancel() }
         contentHost.frame = content
-        intro.frame = NSRect(x: 0, y: contentHost.bounds.height - 32, width: contentHost.bounds.width, height: 32)
-        listScroll.frame = NSRect(x: 0, y: 0, width: contentHost.bounds.width, height: max(40, contentHost.bounds.height - 32))
+        let introHeight: CGFloat = compact ? 0 : 32
+        intro.frame = NSRect(x: 0, y: contentHost.bounds.height - introHeight, width: contentHost.bounds.width, height: introHeight)
+        listScroll.frame = NSRect(x: 0, y: 0, width: contentHost.bounds.width, height: max(40, contentHost.bounds.height - introHeight))
         detailScroll.frame = contentHost.bounds
         table.setFrameSize(NSSize(width: listScroll.contentSize.width, height: table.frame.height))
         table.tableColumns.first?.width = listScroll.contentSize.width
@@ -209,14 +258,19 @@ final class PromptTable: NSTableView {
         hint.frame = NSRect(x: 0, y: (min(60, fh) - 18) / 2, width: max(80, available), height: 18)
         dismissHint.frame = NSRect(x: fw - 72, y: hint.frame.minY, width: 72, height: 18)
         dismissHint.isHidden = navigation.page != .categories || hasError
-        feedback.frame = hasError ? NSRect(x: 0, y: 60, width: fw, height: 36) : hint.frame
+        if single {
+            feedback.frame = NSRect(x: 0, y: 38, width: fw - 104, height: 20)
+            permissionButton.frame.origin.y = 3
+        } else {
+            feedback.frame = hasError ? NSRect(x: 0, y: 60, width: fw, height: fh - 66) : hint.frame
+        }
         window?.invalidateCursorRects(for: self)
     }
 
     func numberOfRows(in tableView: NSTableView) -> Int {
         navigation.page == .categories ? categories.count : visibleEntries.count
     }
-    func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat { navigation.page == .categories ? 44 : bounds.width < 450 ? 80 : 64 }
+    func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat { navigation.page == .categories ? 44 : bounds.width < 450 ? 76 : 64 }
     func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? { PromptRow() }
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         guard row >= 0, row < numberOfRows(in: tableView) else { return nil }
@@ -238,7 +292,7 @@ final class PromptTable: NSTableView {
         }
         return cell
     }
-    @objc private func rowClicked() { if table.clickedRow >= 0 { openSelection() } }
+    @objc private func rowClicked() { if table.selectedRow >= 0 { openSelection() } }
     func remember() {
         guard !isLoading else { return }
         let index = table.selectedRow
@@ -289,6 +343,7 @@ final class PromptTable: NSTableView {
         feedbackToken += 1
         hasError = false
         feedback.isHidden = true; permissionButton.isHidden = true; hint.isHidden = false
+        copyButton.resetCopied()
         currentEntry = nil
         visibleEntries = []
         table.isEnabled = false
@@ -330,7 +385,11 @@ final class PromptTable: NSTableView {
         hint.stringValue = detail ? "⇧↵ 返回   ⌘↵ 插入" : navigation.page == .categories ? "↑↓ 选择   ↵ 打开" : "↑↓ 选择   ↵ 打开   ⇧↵ 返回"
         updateHeader()
         if let entry = currentEntry {
+            detailDocument.compact = bounds.width < 450
             detailDocument.setEntry(entry)
+            if let failure = insertionFailure {
+                showFeedback(failure.localizedDescription, error: true, permission: failure == .permission, persist: true)
+            }
         } else {
             table.reloadData()
             let count = numberOfRows(in: table)
@@ -346,8 +405,7 @@ final class PromptTable: NSTableView {
         }
         needsLayout = true; layoutSubtreeIfNeeded()
         let scroll = detail ? detailDocument.bodyScroll : listScroll
-        scroll.contentView.scroll(to: NSPoint(x: 0, y: navigation.restored.scrollY))
-        scroll.reflectScrolledClipView(scroll.contentView)
+        scroll.restoreReadingPosition(navigation.restored.scrollY)
         window?.makeFirstResponder(detail ? textView : table)
     }
     private func updateHeader() {
@@ -368,15 +426,16 @@ final class PromptTable: NSTableView {
     }
     @objc func copyPrompt() {
         guard let entry = currentEntry else { return }
-        NSPasteboard.general.clearContents()
-        if NSPasteboard.general.setString(entry.prompt, forType: .string) {
+        ReviewSession.clipboard.clearContents()
+        if ReviewSession.clipboard.setString(entry.prompt, forType: .string) {
             DiagnosticLog.shared.write(.copySucceeded, fields: .init(promptUTF16Count: (entry.prompt as NSString).length))
             library.recordUsage(entry, kind: .copy) { [weak self] result in
-                if case .failure = result { self?.showFeedback("复制成功，但使用记录未保存。", error: true) }
+                if case .failure = result, self?.currentEntry?.id == entry.id { self?.showFeedback("复制成功，但使用记录未保存。", error: true) }
             }
-            showFeedback("已复制", error: false)
+            copyButton.showCopied()
         } else {
             DiagnosticLog.shared.write(.copyFailed, level: .error)
+            copyButton.resetCopied()
             showFeedback("复制失败，请重试。", error: true)
         }
     }
@@ -426,6 +485,10 @@ final class PromptTable: NSTableView {
         guard !persist else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + (error ? 8 : 2)) { [weak self] in
             guard let self, self.feedbackToken == token else { return }
+            if let failure = self.insertionFailure, self.currentEntry != nil {
+                self.showFeedback(failure.localizedDescription, error: true, permission: failure == .permission, persist: true)
+                return
+            }
             self.feedback.isHidden = true; self.permissionButton.isHidden = true; self.hint.isHidden = false; self.hasError = false; self.needsLayout = true
         }
     }

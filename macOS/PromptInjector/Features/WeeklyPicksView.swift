@@ -12,7 +12,7 @@ import AppKit
     private(set) var cardViews: [WeeklyPickCardView] = []
     private(set) var issue: WeeklyIssue?
     private var categories: [PromptCategory] = []
-    var openSource: (URL) -> Void = { NSWorkspace.shared.open($0) }
+    var openSource: (URL) -> Void = { ReviewSession.openSource($0) }
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -173,8 +173,7 @@ import AppKit
     override func layout() {
         super.layout()
         let width = bounds.width, inner = max(0, width - 56), m = metrics(width)
-        dot.frame = NSRect(x: 28, y: 36, width: 7, height: 7)
-        Theme.placeLine(category, in: NSRect(x: 43, y: 29, width: max(0, width - 71), height: 21))
+        dot.place(beside: category, x: 28, gap: 8, in: NSRect(x: 0, y: 29, width: max(0, width - 28), height: 21))
         title.frame = NSRect(x: 28, y: 68, width: inner, height: m.title)
         summary.frame = NSRect(x: 28, y: m.summaryY, width: min(346, inner), height: m.summary)
         step.frame = NSRect(x: 28, y: m.stepY, width: inner, height: m.step)

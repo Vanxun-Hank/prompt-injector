@@ -5,28 +5,22 @@ final class ManagementWindow: NSWindow {
     override var canBecomeMain: Bool { true }
 }
 
-final class SidebarItem: NSButton {
-    var onPress: (() -> Void)?
+final class SidebarItem: ActionButton {
     let label: String
     let category: String?
     let asset: String?
     let categories: [PromptCategory]
     var count: Int? { didSet { needsDisplay = true } }
-    var selected = false { didSet { needsDisplay = true; setAccessibilityValue(selected ? 1 : 0) } }
+    var selected = false { didSet { selectedStyle = selected; needsDisplay = true; setAccessibilityValue(selected ? 1 : 0) } }
     override var isFlipped: Bool { true }
     init(_ label: String, category: String? = nil, asset: String? = nil, categories: [PromptCategory] = []) {
         self.label = label; self.category = category; self.asset = asset; self.categories = categories
         super.init(frame: .zero)
-        isBordered = false; title = ""; target = self; action = #selector(press)
+        isBordered = false; title = ""; wantsLayer = true; layer?.cornerRadius = 9; focusRingType = .exterior
         setAccessibilityLabel(label); toolTip = label
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-    @objc private func press() { onPress?() }
     override func draw(_ dirtyRect: NSRect) {
-        if selected || isHighlighted {
-            (selected ? Theme.selection : Theme.band).setFill()
-            NSBezierPath(roundedRect: bounds, xRadius: 9, yRadius: 9).fill()
-        }
         let color = category.map { Theme.categoryColor($0, in: categories) } ?? (selected ? Theme.text : Theme.secondary)
         if let category {
             DesignAssets.categoryDot(category, in: categories).draw(in: NSRect(x: 2, y: bounds.midY - 13.5, width: 27, height: 27), from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
@@ -43,7 +37,7 @@ final class SidebarItem: NSButton {
     }
 }
 
-final class SearchBox: SurfaceView {
+final class SearchBox: InputSurface {
     let field = NSTextField()
     private let icon = NSImageView()
     init() {
@@ -127,7 +121,10 @@ final class SearchBox: SurfaceView {
         statusDot.image = DesignAssets.image("Status"); statusDot.contentTintColor = Theme.hex(0xF5D975)
         requiredLabel.lineBreakMode = .byWordWrapping; requiredLabel.maximumNumberOfLines = 2
         cancelButton.outlined = true
-        newButton.toolTip = "新建条目"; newButton.setAccessibilityLabel("新建条目")
+        if ReviewSession.interactive { shortcut.stringValue = "⇧⌘L" }
+        newButton.icon("plus", "新增经验")
+        backButton.icon("chevron.left", "返回全部内容")
+        gridButton.toolTip = "卡片视图"; listButton.toolTip = "列表视图"
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     override var mouseDownCanMoveWindow: Bool { true }
@@ -152,7 +149,7 @@ final class SearchBox: SurfaceView {
         statusDot.contentTintColor = statusLabel.stringValue.contains("失败") ? Theme.error : Theme.hex(0xF5D975)
         Theme.placeLine(statusLabel, in: NSRect(x: 35, y: 12, width: 100, height: 40))
         Theme.placeLine(requiredLabel, in: NSRect(x: 145, y: 12, width: max(100, main - 385), height: 40))
-        cancelButton.frame = NSRect(x: main - 224, y: 12, width: 76, height: 40); saveButton.frame = NSRect(x: main - 132, y: 12, width: 116, height: 40)
+        cancelButton.frame = NSRect(x: main - 108, y: 12, width: 40, height: 40); saveButton.frame = NSRect(x: main - 56, y: 12, width: 40, height: 40)
         libraryView.frame = NSRect(x: 248, y: 192, width: main, height: max(360, h - 264))
         editor?.frame = libraryView.frame
         dashboard?.frame = NSRect(x: 216, y: 0, width: w - 216, height: h)
@@ -179,8 +176,8 @@ final class SearchBox: SurfaceView {
             subtitle.isHidden = false; footer.isHidden = true
             band.frame = NSRect(x: 248, y: 32, width: main, height: 40); band.layer?.backgroundColor = NSColor.clear.cgColor
             [search, newButton, statusDot, statusLabel, requiredLabel, saveButton].forEach { $0.isHidden = true }
-            cancelButton.isHidden = false; cancelButton.title = "返回内容库"; cancelButton.outlined = true
-            cancelButton.frame = NSRect(x: main - 128, y: 0, width: 128, height: 40)
+            cancelButton.isHidden = false; cancelButton.icon("chevron.left", "返回内容库"); cancelButton.outlined = true
+            cancelButton.frame = NSRect(x: main - 40, y: 0, width: 40, height: 40)
             title.frame.size.width = main - 100
             experienceView?.frame = NSRect(x: 248, y: 134, width: main, height: h - 166)
             if let experienceView, !experienceView.controller.session.items.isEmpty || !experienceView.showingInput {
@@ -189,7 +186,12 @@ final class SearchBox: SurfaceView {
                 subtitle.frame = NSRect(x: 248, y: 82, width: main, height: 22)
                 cancelButton.isHidden = true; saveButton.isHidden = experienceView.controller.session.items.isEmpty
                 saveButton.frame = NSRect(x: main - 172, y: 0, width: 172, height: 40)
-                experienceView.frame = NSRect(x: 248, y: 134, width: main, height: h - 166)
+                let factor = InterfaceLayout.compression(h)
+                let shift = (24 * factor).rounded()
+                title.frame.origin.y -= (10 * factor).rounded()
+                subtitle.frame.origin.y -= (16 * factor).rounded()
+                band.frame.origin.y -= (10 * factor).rounded()
+                experienceView.frame = NSRect(x: 248, y: 134 - shift, width: main, height: h - 166 + shift)
             }
         } else { cancelButton.outlined = true }
         if editing, editor?.reviewMode == true {
@@ -197,7 +199,7 @@ final class SearchBox: SurfaceView {
             band.frame = NSRect(x: 248, y: 32, width: main, height: 40); band.layer?.backgroundColor = NSColor.clear.cgColor
             statusDot.isHidden = true; statusLabel.isHidden = true
             requiredLabel.frame = NSRect(x: 0, y: 44, width: main, height: 24)
-            cancelButton.frame = NSRect(x: main - 260, y: 0, width: 100, height: 40)
+            cancelButton.frame = NSRect(x: main - 196, y: 0, width: 40, height: 40)
             saveButton.frame = NSRect(x: main - 144, y: 0, width: 144, height: 40)
             title.frame.size.width = main - 320
             editor?.frame = NSRect(x: 248, y: 112, width: main, height: h - 144)
@@ -207,20 +209,20 @@ final class SearchBox: SurfaceView {
         if page == .library || (editing && editor?.inlineMode == true) {
             let grid = libraryView.presentation == .grid && !editing
             title.isHidden = !grid; subtitle.isHidden = !grid; band.isHidden = !grid
-            backButton.isHidden = grid; backButton.frame = NSRect(x: 248, y: 36, width: 150, height: 40)
-            band.frame = NSRect(x: w - 556, y: 36, width: 524, height: 40)
+            backButton.isHidden = grid; backButton.frame = NSRect(x: 248, y: 36, width: 40, height: 40)
+            band.frame = NSRect(x: w - 452, y: 36, width: 420, height: 40)
             search.frame = NSRect(x: 0, y: 0, width: 260, height: 40)
             gridButton.frame = NSRect(x: 272, y: 0, width: 40, height: 40)
             listButton.frame = NSRect(x: 322, y: 0, width: 40, height: 40)
-            newButton.frame = NSRect(x: 372, y: 0, width: 140, height: 40)
-            title.frame = NSRect(x: 248, y: 36, width: max(150, main - 580), height: 38)
+            newButton.frame = NSRect(x: 380, y: 0, width: 40, height: 40)
+            title.frame = NSRect(x: 248, y: 36, width: max(150, main - 444), height: 38)
             subtitle.frame = NSRect(x: 248, y: 82, width: main, height: 22)
             gridButton.selectedStyle = grid; listButton.selectedStyle = !grid
             libraryView.frame = NSRect(x: 248, y: 134, width: main, height: h - 166)
             libraryView.isHidden = false; libraryView.isEditing = editing
             if editing, let editor {
                 editor.frame = libraryView.preview.bounds
-                saveButton.title = "保存修改"
+
                 requiredLabel.isHidden = false
             }
         }
@@ -250,7 +252,7 @@ final class ManagementSummaryCell: NSTableCellView {
     var navigationEnabled = true
     let grid = ManagementGrid(frame: .zero)
     let listPanel = SurfaceView(color: Theme.shell), preview = SurfaceView(color: Theme.shell)
-    let table = NSTableView(), listScroll = NSScrollView()
+    let table = ClickTable(), listScroll = NSScrollView()
     let categoryLabel = Theme.label(size: 13, weight: .medium)
     let heading = Theme.label(size: 22, weight: .medium), summary = Theme.label(size: 13, color: Theme.secondary)
     private let rule = SurfaceView(color: Theme.border, radius: 0, border: nil)
@@ -259,7 +261,7 @@ final class ManagementSummaryCell: NSTableCellView {
     let segments = ChoiceSegments(["Prompt", "作者原文", "整理说明"])
     let copyButton = ActionButton(title: "", symbol: "doc.on.doc", target: nil, action: nil), editButton = ActionButton(title: "", symbol: "pencil", target: nil, action: nil)
     let deleteButton = ActionButton(title: "", symbol: "trash", target: nil, action: nil)
-    private var copyFeedback: Task<Void, Never>?
+    private var reading = ReadingPositions()
     var onDelete: (() -> Void)?
     let sourceButton = ActionButton(title: "", symbol: nil, target: nil, action: nil)
     var onSelect: ((ManagedSummary) -> Void)?
@@ -282,23 +284,17 @@ final class ManagementSummaryCell: NSTableCellView {
         editButton.toolTip = "编辑条目"; editButton.setAccessibilityLabel("编辑条目")
         deleteButton.toolTip = "删除这条经验"; deleteButton.outlined = true; deleteButton.setAccessibilityLabel("删除这条经验")
         deleteButton.onPress = { [weak self] in self?.onDelete?() }
-        sourceButton.onPress = { [weak self] in if let url = self?.entry.flatMap({ SourceLink.inSource($0.source) }) { NSWorkspace.shared.open(url) } }
+        sourceButton.onPress = { [weak self] in if let url = self?.entry.flatMap({ SourceLink.inSource($0.source) }) { ReviewSession.openSource(url) } }
         segments.onSelect = { [weak self] _ in
-            guard let self else { return }; PageTransition.fade(self.scroll, duration: 0.12); self.updateDocument(); self.scroll.contentView.scroll(to: .zero); self.scroll.reflectScrolledClipView(self.scroll.contentView)
+            guard let self else { return }
+            let y = self.reading.switchTo(self.segments.selectedIndex, leaving: self.scroll.contentView.bounds.minY)
+            PageTransition.fade(self.scroll, duration: 0.12)
+            self.updateDocument()
+            self.scroll.restoreReadingPosition(y)
         }
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-    func showCopied() {
-        copyFeedback?.cancel(); copyButton.image = DesignAssets.image("Check"); copyButton.toolTip = "已复制完整 Prompt"
-        copyFeedback = Task { [weak self] in
-            do { try await Task.sleep(nanoseconds: 1_200_000_000) } catch { return }
-            self?.resetCopyFeedback()
-        }
-    }
-    private func resetCopyFeedback() {
-        copyFeedback?.cancel(); copyFeedback = nil
-        copyButton.image = DesignAssets.image("Copy"); copyButton.toolTip = "复制完整 Prompt"
-    }
+    func showCopied() { copyButton.showCopied() }
     func setItems(_ items: [ManagedSummary], selecting id: String?) {
         settingSelection = true; self.items = items; table.reloadData()
         if !items.isEmpty {
@@ -322,8 +318,9 @@ final class ManagementSummaryCell: NSTableCellView {
     func tableViewSelectionDidChange(_ notification: Notification) { if !settingSelection, items.indices.contains(table.selectedRow) { onSelect?(items[table.selectedRow]) } }
     func setEntry(_ value: PromptEntry?) {
         let changedID = entry?.id != value?.id
-        if changedID { segments.selectedIndex = 0 }
-        if entry?.id != value?.id { resetCopyFeedback() }
+        reading.select(value?.id)
+        let offset = changedID ? 0 : scroll.contentView.bounds.minY
+        if changedID { segments.selectedIndex = 0; copyButton.resetCopied() }
         entry = value; copyButton.isEnabled = value != nil; editButton.isEnabled = value != nil; deleteButton.isEnabled = value != nil
         sourceButton.isHidden = value?.source.isEmpty != false; sourceButton.isEnabled = value.flatMap { SourceLink.inSource($0.source) } != nil
         SourceBadge.set(sourceButton, source: value?.source ?? "")
@@ -333,7 +330,7 @@ final class ManagementSummaryCell: NSTableCellView {
         categoryLabel.stringValue = value.map { Theme.categoryName($0.categoryID, in: categories) } ?? ""
         categoryLabel.textColor = value.map { Theme.categoryColor($0.categoryID, in: categories) } ?? Theme.text
         updateDocument(); needsLayout = true
-        if changedID { scroll.contentView.scroll(to: .zero) }
+        scroll.restoreReadingPosition(offset)
     }
     private func updateDocument() {
         let content = NSMutableAttributedString(string: "")
@@ -344,7 +341,7 @@ final class ManagementSummaryCell: NSTableCellView {
                     let source = NSMutableAttributedString(attributedString: Theme.body(entry.source, size: 13, color: Theme.secondary, lineHeight: 24))
                     if let detector = SourceLink.detector {
                         for match in detector.matches(in: entry.source, range: NSRange(location: 0, length: (entry.source as NSString).length)) {
-                            if let url = match.url, ["http", "https"].contains(url.scheme?.lowercased() ?? "") { source.addAttribute(.link, value: url, range: match.range) }
+                            if !ReviewSession.interactive, let url = match.url, ["http", "https"].contains(url.scheme?.lowercased() ?? "") { source.addAttribute(.link, value: url, range: match.range) }
                         }
                     }
                     content.append(source); content.append(Theme.body("\n\n"))
@@ -357,7 +354,7 @@ final class ManagementSummaryCell: NSTableCellView {
         document.text.textStorage?.setAttributedString(content)
     }
     override func layout() {
-        super.layout(); let listWidth: CGFloat = bounds.width >= 1100 ? 352 : 280
+        super.layout(); let listWidth = InterfaceLayout.listWidth(bounds.width)
         grid.frame = bounds; grid.isHidden = presentation != .grid
         listPanel.isHidden = presentation == .grid; preview.isHidden = presentation == .grid
         [categoryLabel, heading, summary, rule, scroll, segments, copyButton, editButton, deleteButton, sourceButton].forEach { $0.isHidden = isEditing }
@@ -367,7 +364,7 @@ final class ManagementSummaryCell: NSTableCellView {
         for editor in preview.subviews.compactMap({ $0 as? PromptEditorView }) { editor.frame = preview.bounds }
         listScroll.frame = NSRect(x: 12, y: 12, width: listWidth - 24, height: bounds.height - 24)
         table.tableColumns.first?.width = listScroll.contentSize.width
-        let w = preview.bounds.width, h = preview.bounds.height, pad: CGFloat = bounds.width >= 1100 ? 32 : 24
+        let w = preview.bounds.width, h = preview.bounds.height, pad = InterfaceLayout.readingInset(bounds.width)
         let width = w - 2 * pad
         categoryLabel.frame = NSRect(x: pad, y: 24, width: width, height: 20)
         func place(_ field: NSTextField, y: CGFloat, lineHeight: CGFloat) {
@@ -379,7 +376,9 @@ final class ManagementSummaryCell: NSTableCellView {
         sourceButton.alignment = .left; sourceButton.font = .systemFont(ofSize: 13)
         segments.frame = NSRect(x: pad, y: sourceButton.isHidden ? summary.frame.maxY + 24 : sourceButton.frame.maxY + 24, width: min(336, width), height: 44)
         rule.frame = NSRect(x: pad, y: segments.frame.maxY + 24, width: width, height: 1)
+        let prior = scroll.contentView.bounds.minY
         scroll.frame = NSRect(x: pad, y: rule.frame.maxY + 24, width: min(640, width), height: max(40, h - 112 - rule.frame.maxY))
+        if prior > 0 { scroll.restoreReadingPosition(prior) }
         for (index, button) in [copyButton, editButton, deleteButton].enumerated() {
             button.frame = NSRect(x: w - pad - 140 + CGFloat(index) * 50, y: h - 64, width: 40, height: 40)
         }
@@ -399,6 +398,14 @@ final class ManagementSummaryCell: NSTableCellView {
     private var statisticsPending = false
     private var draftWork: DispatchWorkItem?
     private var afterSave: (() -> Void)?
+    private lazy var reviewEditor: ReviewTextView = {
+        let editor = ReviewTextView(frame: .zero)
+        editor.isFieldEditor = true
+        return editor
+    }()
+    func windowWillReturnFieldEditor(_ sender: NSWindow, to client: Any?) -> Any? {
+        ReviewSession.isolated && client is NSTextField ? reviewEditor : nil
+    }
     private let generator: PromptGenerating
     private let experienceService: ExperienceServing
     private let weeklyRefresh: WeeklyDigestRefresh
@@ -455,10 +462,12 @@ final class ManagementSummaryCell: NSTableCellView {
     var needsTerminationSave: Bool { isSaving || root.editor?.hasChanges == true || experience != nil }
     init(library: PromptLibrary, generator: PromptGenerating = OpenAIExperienceClient(), experienceService: ExperienceServing = OpenAIExperienceClient(),
          weeklyRefresh: WeeklyDigestRefresh = WeeklyDigestRefresh()) {
-        self.library = library; self.generator = generator; self.experienceService = experienceService
+        self.library = library
+        self.generator = ReviewSession.interactive ? ExperienceFixtureService() : generator
+        self.experienceService = ReviewSession.interactive ? ExperienceFixtureService() : experienceService
         self.weeklyRefresh = weeklyRefresh
         let window = ManagementWindow(contentRect: NSRect(x: 0, y: 0, width: 1440, height: 960), styleMask: [.titled, .fullSizeContentView, .resizable, .closable, .miniaturizable], backing: .buffered, defer: false)
-        window.title = "Prompt Injector · 内容管理"; window.identifier = .init("PromptInjector.Management")
+        window.title = ReviewSession.interactive ? "Prompt Injector Review · UI" : "Prompt Injector · 内容管理"; window.identifier = .init("PromptInjector.Management")
         window.titlebarAppearsTransparent = true; window.titleVisibility = .hidden
         window.collectionBehavior = [.managed, .fullScreenPrimary, .primary]
         window.minSize = NSSize(width: 1100, height: 720); window.isReleasedWhenClosed = false
@@ -654,8 +663,8 @@ final class ManagementSummaryCell: NSTableCellView {
     }
     private func copyEntry() {
         guard let entry = selectedEntry else { return }
-        NSPasteboard.general.clearContents()
-        if NSPasteboard.general.setString(entry.prompt, forType: .string) {
+        ReviewSession.clipboard.clearContents()
+        if ReviewSession.clipboard.setString(entry.prompt, forType: .string) {
             DiagnosticLog.shared.write(.copySucceeded, fields: .init(stage: "management", promptUTF16Count: (entry.prompt as NSString).length))
             library.recordUsage(entry, kind: .copy) { [weak self] result in
                 if case .failure = result { self?.root.footer.stringValue = "复制成功，但使用记录未保存。" }
@@ -725,7 +734,9 @@ final class ManagementSummaryCell: NSTableCellView {
         root.requiredLabel.stringValue = ""; root.requiredLabel.textColor = Theme.secondary
         root.footer.stringValue = ""
         root.saveButton.isEnabled = true; updateSidebar(); root.needsLayout = true
-        root.cancelButton.title = review ? "返回整理" : "取消"; root.saveButton.title = review ? "保存已确认 \(experience?.session.confirmed.count ?? 0) 条" : "保存条目"
+        root.cancelButton.icon(review ? "chevron.left" : "xmark", review ? "返回整理" : "取消")
+        if review { root.saveButton.textOnly("保存已确认 \(experience?.session.confirmed.count ?? 0) 条") }
+        else { root.saveButton.icon("checkmark", root.editor?.inlineMode == true ? "保存修改" : "保存条目") }
     }
     private func compareInlineCandidate(_ editor: PromptEditorView) {
         guard let candidate = editor.candidate, let window else { return }
@@ -762,7 +773,7 @@ final class ManagementSummaryCell: NSTableCellView {
     func cancelGeneration() {
         guard let id = generationID else { return }
         generationID = nil; generationTask?.cancel(); generationTask = nil
-        root.editor?.generateButton.title = root.editor?.inlineMode == true ? "重新生成" : "整理"
+        root.editor?.generateButton.icon("sparkles", root.editor?.inlineMode == true ? "重新生成" : "整理")
         root.requiredLabel.stringValue = "整理已取消，输入已保留。"; root.requiredLabel.textColor = Theme.secondary
         DiagnosticLog.shared.write(.generationCancelled, operationID: id, fields: .init(stage: "invalidated"))
     }
@@ -778,7 +789,7 @@ final class ManagementSummaryCell: NSTableCellView {
         if editor.candidate != nil, !confirmCandidateReplacement() {
             DiagnosticLog.shared.write(.generationCancelled, operationID: operationID, fields: .init(stage: "keep-candidate")); return
         }
-        generationID = operationID; editor.generateButton.title = "取消整理"
+        generationID = operationID; editor.generateButton.icon("stop.fill", "取消整理")
         root.requiredLabel.stringValue = "正在整理…"; root.requiredLabel.textColor = Theme.secondary
         DiagnosticLog.shared.write(.generationStarted, operationID: operationID, fields: .init(stage: "saving-draft"))
         // The exact request input must be durable before a network request starts.
@@ -803,7 +814,7 @@ final class ManagementSummaryCell: NSTableCellView {
                                 if self.generationID == operationID { self.cancelGeneration(); self.root.requiredLabel.stringValue = "输入已更改，请重新整理。" }
                                 DiagnosticLog.shared.write(.generationDiscarded, operationID: operationID, fields: .init(stage: "stale-response")); return
                             }
-                            self.generationID = nil; self.generationTask = nil; editor.generateButton.title = "整理"
+                            self.generationID = nil; self.generationTask = nil; editor.generateButton.icon("sparkles", "整理")
                             editor.receiveCandidate(candidate)
                             self.root.requiredLabel.stringValue = "候选已就绪，请审核后采用。"
                             DiagnosticLog.shared.write(.generationFinished, operationID: operationID, fields: .init(stage: "candidate"))
@@ -821,7 +832,7 @@ final class ManagementSummaryCell: NSTableCellView {
         }
     }
     private func finishGeneration(error: Error, operationID: UUID, stage: String) {
-        generationID = nil; generationTask = nil; root.editor?.generateButton.title = root.editor?.inlineMode == true ? "重新生成" : "整理"
+        generationID = nil; generationTask = nil; root.editor?.generateButton.icon("sparkles", root.editor?.inlineMode == true ? "重新生成" : "整理")
         let urlError = error as? URLError
         let message: String
         switch urlError?.code {
@@ -841,6 +852,7 @@ final class ManagementSummaryCell: NSTableCellView {
         DiagnosticLog.shared.write(.generationFailed, level: .warning, operationID: operationID, fields: .init(stage: stage, systemCode: code))
     }
     private func configureAPIKey() {
+        guard !ReviewSession.isolated else { return }
         let alert = NSAlert(); alert.messageText = "OpenAI API key"
         alert.informativeText = "保存到本机 Keychain。App 直接读取公开网页。识别和生成时，原文、来源和相关分类会发送给 OpenAI。"
         let field = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 360, height: 26))
@@ -946,6 +958,11 @@ final class ManagementSummaryCell: NSTableCellView {
                 view.display(state.issue, categories: categories)
                 if state.issue?.period.id == period.id {
                     status(state.issue?.cards.isEmpty == true ? "本期暂无精选" : "")
+                    return
+                }
+                if ReviewSession.isolated {
+                    view.display(WeeklyFixture.issue(period: period, count: 3), categories: categories)
+                    status("")
                     return
                 }
                 if let attempted = state.attemptedPeriod, attempted >= period.id {
@@ -1054,12 +1071,12 @@ extension ManagementWindowController {
                 let initial = controller.session.items.isEmpty && self.root.experienceView?.showingInput == true
                 self.root.title.stringValue = initial ? (controller.isManualEntry ? "手动填写" : "新增经验") : "整理经验"
                 self.root.subtitle.stringValue = initial ? "草稿自动保存在本机" : controller.session.items.isEmpty ? "" : "\(controller.session.items.count) 条经验 · 本地草稿"
-                self.root.saveButton.title = "保存已确认 \(controller.session.confirmed.count) 条"
+                self.root.saveButton.textOnly("保存已确认 \(controller.session.confirmed.count) 条")
                 self.root.saveButton.isEnabled = !controller.busy && !controller.saving && !controller.session.confirmed.isEmpty
                 self.root.needsLayout = true
             }
             self.root.requiredLabel.stringValue = controller.status
-            if self.reviewID != nil { self.root.saveButton.title = "保存已确认 \(controller.session.confirmed.count) 条" }
+            if self.reviewID != nil { self.root.saveButton.textOnly("保存已确认 \(controller.session.confirmed.count) 条") }
         }
         controller.onReview = { [weak self] in self?.root.experienceView?.update() }
         controller.onSaved = { [weak self, weak controller] saved in
@@ -1069,7 +1086,7 @@ extension ManagementWindowController {
             if controller.session.items.isEmpty {
                 self.root.experienceView?.showCompletion(saved.count)
                 self.root.title.stringValue = "整理经验"; self.root.subtitle.stringValue = ""
-                self.root.saveButton.title = "已保存"; self.root.saveButton.isEnabled = false
+                self.root.saveButton.textOnly("已保存"); self.root.saveButton.isEnabled = false
             }
             self.root.needsLayout = true
         }
@@ -1083,7 +1100,7 @@ extension ManagementWindowController {
         guard let experience, let id = reviewID, let editor = root.editor else { return }
         let value = GeneratedPrompt(draft: editor.draft)
         if experience.session.items.first(where: { $0.id == id })?.candidate != value { experience.updateCandidate(id, value) }
-        root.saveButton.title = "保存已确认 \(experience.session.confirmed.count) 条"
+        root.saveButton.textOnly("保存已确认 \(experience.session.confirmed.count) 条")
         root.editor?.nextButton.title = experience.reviewItems.last?.id == id ? "确认此条" : "确认并下一条"
         if let index = experience.reviewItems.firstIndex(where: { $0.id == id }) { editor.setReviewItems(experience.reviewItems, selected: index) }
     }
@@ -1115,7 +1132,7 @@ extension ManagementWindowController {
             root.editor?.nextButton.title = "已确认"
             root.editor?.setReviewItems(model.reviewItems, selected: model.reviewItems.count - 1)
         }
-        root.saveButton.title = "保存已确认 \(model.session.confirmed.count) 条"
+        root.saveButton.textOnly("保存已确认 \(model.session.confirmed.count) 条")
     }
     private func backToExperience() {
         stashReview(); reviewID = nil; root.editor = nil; root.page = .experience

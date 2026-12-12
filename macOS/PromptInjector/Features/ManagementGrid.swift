@@ -2,11 +2,6 @@ import AppKit
 
 private final class LibraryCollection: NSCollectionView {
     var activate: ((IndexPath) -> Void)?
-    override func mouseDown(with event: NSEvent) {
-        let path = indexPathForItem(at: convert(event.locationInWindow, from: nil))
-        super.mouseDown(with: event)
-        if let path { activate?(path) }
-    }
     override func keyDown(with event: NSEvent) {
         if [36, 76].contains(event.keyCode), let path = selectionIndexPaths.first { activate?(path) }
         else { super.keyDown(with: event) }
@@ -15,7 +10,46 @@ private final class LibraryCollection: NSCollectionView {
 
 private final class CardSurface: SurfaceView {
     var onOpen: (() -> Void)?
+    weak var source: ActionButton?
+    var selected = false { didSet { paint() } }
+    private var over = false
+    private var held = false
+    private var tracking: NSTrackingArea?
     override func accessibilityPerformPress() -> Bool { onOpen?(); return onOpen != nil }
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking { removeTrackingArea(tracking) }
+        let area = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .mouseMoved, .activeInKeyWindow, .inVisibleRect], owner: self)
+        addTrackingArea(area); tracking = area
+    }
+    private func overSource(_ p: NSPoint) -> Bool {
+        guard let source, source.isEnabled, !source.isHidden else { return false }
+        return source.frame.contains(p)
+    }
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard super.hitTest(point) != nil else { return nil }
+        return overSource(convert(point, from: superview)) ? source : self
+    }
+    private func paint(_ duration: Double = 0) {
+        ControlFeedback.paint(layer, fill: held && over ? Theme.hex(0x393939) : over ? Theme.hex(0x191919) : Theme.shell,
+                              border: selected ? Theme.accent : over ? Theme.hex(0x767676) : Theme.border, duration: duration)
+    }
+    private func track(_ event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        let inside = visibleRect.contains(point) && !overSource(point)
+        if inside != over { over = inside; paint(held ? 0 : inside ? 0.10 : 0.12) }
+    }
+    override func mouseEntered(with event: NSEvent) { track(event) }
+    override func mouseMoved(with event: NSEvent) { track(event) }
+    override func mouseExited(with event: NSEvent) { over = false; paint(0.12) }
+    override func mouseDown(with event: NSEvent) { held = true; track(event); paint() }
+    override func mouseDragged(with event: NSEvent) { track(event) }
+    override func mouseUp(with event: NSEvent) {
+        guard held else { return }
+        track(event); held = false; paint(0.12)
+        if over { onOpen?() }
+    }
+    func reset() { held = false; over = false; paint() }
 }
 
 @MainActor final class ManagementCard: NSCollectionViewItem {
@@ -26,15 +60,19 @@ private final class CardSurface: SurfaceView {
     private var dot: CategoryDot?
     override func loadView() {
         view = CardSurface(color: Theme.shell, radius: 14)
-        [category, heading, summary, source, external].forEach(view.addSubview)
+        [category, heading, summary, source].forEach(view.addSubview)
+        (view as? CardSurface)?.source = source
+        source.includesSubviews = true
+        source.addSubview(external)
+        summary.maximumNumberOfLines = 2; summary.cell?.wraps = true; summary.lineBreakMode = .byTruncatingTail
         external.image = DesignAssets.image("ExternalLink")
         source.alignment = .left; source.font = .systemFont(ofSize: 13)
         heading.maximumNumberOfLines = 2; heading.cell?.wraps = true
         view.setAccessibilityRole(.button)
     }
-    override var isSelected: Bool { didSet { view.layer?.borderColor = (isSelected ? Theme.accent : Theme.border).cgColor } }
+    override var isSelected: Bool { didSet { (view as? CardSurface)?.selected = isSelected } }
     func set(_ item: ManagedSummary, categories: [PromptCategory]) {
-        loadViewIfNeeded()
+        loadViewIfNeeded(); (view as? CardSurface)?.reset()
         category.stringValue = Theme.categoryName(item.summary.categoryID, in: categories)
         category.textColor = Theme.categoryColor(item.summary.categoryID, in: categories)
         heading.stringValue = item.summary.title; summary.stringValue = item.summary.summary
@@ -45,19 +83,18 @@ private final class CardSurface: SurfaceView {
         SourceBadge.set(source, source: item.source); source.isHidden = item.source.isEmpty
         source.isEnabled = SourceLink.inSource(item.source) != nil
         external.isHidden = !source.isEnabled
-        source.onPress = { if let url = SourceLink.inSource(item.source) { NSWorkspace.shared.open(url) } }
+        source.onPress = { if let url = SourceLink.inSource(item.source) { ReviewSession.openSource(url) } }
     }
     override func viewDidLayout() {
         super.viewDidLayout(); let w = view.bounds.width
         guard w > 40 else { return }
-        dot?.frame = NSRect(x: 22, y: 25, width: 6, height: 6)
-        category.frame = NSRect(x: 34, y: 16, width: w - 54, height: 24)
+        dot?.place(beside: category, x: 22, gap: 5, in: NSRect(x: 0, y: 15, width: w - 20, height: 21))
         let natural = heading.cell?.cellSize(forBounds: NSRect(x: 0, y: 0, width: w - 40, height: 48)).height ?? 28
-        heading.frame = NSRect(x: 20, y: 48, width: w - 40, height: min(48, max(28, ceil(natural))))
-        summary.frame = NSRect(x: 20, y: heading.frame.maxY + 8, width: w - 40, height: 22)
-        let sourceWidth = min(w - 64, ceil((source.title as NSString).size(withAttributes: [.font: source.font!]).width) + 32)
-        source.frame = NSRect(x: 12, y: summary.frame.maxY + 8, width: sourceWidth, height: 28)
-        external.frame = NSRect(x: source.frame.maxX + 4, y: source.frame.minY + 7, width: 14, height: 14)
+        heading.frame = NSRect(x: 20, y: 42, width: w - 40, height: min(46, max(24, ceil(natural))))
+        summary.frame = NSRect(x: 20, y: heading.frame.maxY + 6, width: w - 40, height: 38)
+        let sourceWidth = min(w - 40, ceil((source.title as NSString).size(withAttributes: [.font: source.font!]).width) + (source.isEnabled ? 52 : 32))
+        source.frame = NSRect(x: 20, y: view.bounds.height - 42, width: sourceWidth, height: 28)
+        external.frame = NSRect(x: sourceWidth - 20, y: 7, width: 14, height: 14)
     }
 }
 
@@ -94,7 +131,11 @@ private final class CardSurface: SurfaceView {
         let item = collectionView.makeItem(withIdentifier: .init("prompt"), for: indexPath) as! ManagementCard
         let value = items[indexPath.item]
         item.set(value, categories: categories)
-        (item.view as? CardSurface)?.onOpen = { [weak self] in self?.onOpen?(value) }
+        (item.view as? CardSurface)?.onOpen = { [weak self] in
+            guard let self, let index = self.items.firstIndex(where: { $0.summary.id == value.summary.id }) else { return }
+            self.collection.selectionIndexPaths = [IndexPath(item: index, section: 0)]
+            self.onOpen?(self.items[index])
+        }
         return item
     }
     func focus() { window?.makeFirstResponder(collection) }

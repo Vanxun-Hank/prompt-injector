@@ -20,22 +20,27 @@ import Carbon
         ("⌃⇧Space", UInt32(controlKey | shiftKey), [.control, .shift])
     ]
 
-    func applicationDidFinishLaunching(_ notification: Notification) {
-        NSApp.setActivationPolicy(.accessory)
-        DiagnosticLog.shared.write(.appStarted)
-        if CommandLine.arguments.contains("--verify-weekly-live") { runWeeklyLiveVerification(); return }
-        if CommandLine.arguments.contains("--apply-experiment-review") { applyExperienceReview(); return }
-        if CommandLine.arguments.contains("--experiment-experiences") { runExperienceExperiment(); return }
-        if CommandLine.arguments.contains("--verify-experience") { runExperienceVerification(); return }
-        if CommandLine.arguments.contains("--verify-generation") { runGenerationVerification(); return }
+    private func launchUtilityIfRequested() -> Bool {
+        if CommandLine.arguments.contains("--verify-weekly-live") { runWeeklyLiveVerification(); return true }
+        if CommandLine.arguments.contains("--apply-experiment-review") { applyExperienceReview(); return true }
+        if CommandLine.arguments.contains("--experiment-experiences") { runExperienceExperiment(); return true }
+        if CommandLine.arguments.contains("--verify-experience") { runExperienceVerification(); return true }
+        if CommandLine.arguments.contains("--verify-generation") { runGenerationVerification(); return true }
         if let index = CommandLine.arguments.firstIndex(of: "--verify-termination"), CommandLine.arguments.count > index + 1 {
             // Headless process regression: no window, menu, shortcut registration or external target capture.
             let library = PromptLibrary(repository: SQLitePromptRepository(url: URL(fileURLWithPath: CommandLine.arguments[index + 1])))
             applicationLibrary = library
             if let entry = try? PromptSeed.entries().first { library.recordUsage(entry, kind: .copy) }
             Task { @MainActor in NSApp.terminate(nil) }
-            return
+            return true
         }
+        return false
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.setActivationPolicy(.accessory)
+        DiagnosticLog.shared.write(.appStarted)
+        if !ReviewSession.isolated && launchUtilityIfRequested() { return }
         if let icon = DesignAssets.image("AppIcon", template: false) { NSApp.applicationIconImage = icon }
         let storedShortcut = UserDefaults.standard.integer(forKey: "launcher.shortcut.v1")
         if storedShortcut != selectedShortcut {
@@ -46,20 +51,19 @@ import Carbon
         lastExternalApp = NSWorkspace.shared.frontmostApplication
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(applicationActivated(_:)), name: NSWorkspace.didActivateApplicationNotification, object: nil)
         let library: PromptLibrary
-        if CommandLine.arguments.contains("--verify-ui") {
+        if ReviewSession.isolated {
             // Runtime verification never opens or seeds the user's database.
-            let url = FileManager.default.temporaryDirectory.appendingPathComponent("PromptInjector-QA-" + UUID().uuidString).appendingPathComponent("library.sqlite3")
+            let url = ReviewSession.directory.appendingPathComponent("library.sqlite3")
             verificationDatabaseDirectory = url.deletingLastPathComponent()
-            library = PromptLibrary(repository: SQLitePromptRepository(url: url))
+            library = PromptLibrary(repository: SQLitePromptRepository(url: url, seed: ReviewSession.seed))
         } else { library = PromptLibrary() }
         applicationLibrary = library
         controller = LauncherWindowController(library: library)
         setupMenu()
-        if verificationDatabaseDirectory != nil, CommandLine.arguments.contains("--qa-workbench") {
-            management = ManagementWindowController(library: library, experienceService: ExperienceFixtureService())
-            management?.show(); return
+        if ReviewSession.interactive {
+            openManagement(); return
         }
-        if !CommandLine.arguments.contains("--verify-ui") { registerShortcut() }
+        if !ReviewSession.isolated { registerShortcut() }
         if CommandLine.arguments.contains("--manage") { openManagement() }
         else if !CommandLine.arguments.contains("--start-hidden") {
             controller?.show(capturing: CommandLine.arguments.contains("--verify-ui") ? nil : externalTarget())
@@ -72,7 +76,7 @@ import Carbon
         lastExternalApp = app
     }
     private func externalTarget() -> NSRunningApplication? {
-        if CommandLine.arguments.contains("--verify-ui") { return nil }
+        if ReviewSession.isolated { return nil }
         let front = NSWorkspace.shared.frontmostApplication
         if front?.processIdentifier != ProcessInfo.processInfo.processIdentifier { return front }
         return lastExternalApp
@@ -199,6 +203,12 @@ import Carbon
         menu.addItem(.separator())
         let quit = NSMenuItem(title: "退出", action: #selector(quit), keyEquivalent: "q")
         quit.target = self; menu.addItem(quit)
+        if ReviewSession.isolated {
+            // Local to the foreground review app; never compete with the installed global shortcut.
+            open.keyEquivalent = "l"
+            open.keyEquivalentModifierMask = [.command, .shift]
+            for item in [openAI, shortcutsItem, permission] { menu.removeItem(item) }
+        }
         status?.menu = menu
         let main = NSMenu()
         let appItem = NSMenuItem(); appItem.submenu = menu.copy() as? NSMenu
@@ -262,6 +272,7 @@ import Carbon
         return true
     }
     func applicationWillTerminate(_ notification: Notification) {
+        if ReviewSession.isolated { ReviewSession.clipboard.releaseGlobally() }
         if let hotKey { UnregisterEventHotKey(hotKey) }
         if let hotKeyHandler { RemoveEventHandler(hotKeyHandler) }
         DiagnosticLog.shared.write(.appStopped)

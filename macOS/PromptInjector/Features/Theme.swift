@@ -45,7 +45,7 @@ enum Theme {
     }
 }
 
-final class ActionButton: NSButton {
+class ActionButton: NSButton {
     var primary = false { didSet { refresh() } }
     var outlined = false { didSet { refresh() } }
     var selectedStyle = false { didSet { refresh() } }
@@ -53,6 +53,53 @@ final class ActionButton: NSButton {
     var onPress: (() -> Void)? { didSet { if onPress != nil { target = self; action = #selector(press) } } }
     @objc private func press() { onPress?() }
     private var hovered = false
+    var segmentStyle = false
+    var titleInsets: CGFloat = 0
+    override func draw(_ dirtyRect: NSRect) {
+        guard titleInsets > 0 else { super.draw(dirtyRect); return }
+        Theme.drawLine(title, font: font ?? .systemFont(ofSize: 14), color: isEnabled ? Theme.text : Theme.tertiary,
+                       in: bounds.insetBy(dx: titleInsets, dy: 0))
+    }
+    var includesSubviews = false
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard let hit = super.hitTest(point) else { return nil }
+        return includesSubviews ? self : hit
+    }
+    private var copyFeedback: Task<Void, Never>?
+    private func setImage(_ symbol: String, label: String) {
+        let assets = ["doc.on.doc": "Copy", "arrow.up.right": "Insert", "chevron.left": "Back", "xmark": "Close",
+                      "plus": "Plus", "pencil": "Edit", "checkmark": "Check", "chart.bar": "Chart",
+                      "square.grid.2x2": "Grid", "list.bullet": "List"]
+        image = assets[symbol].flatMap { DesignAssets.image($0) } ?? NSImage(systemSymbolName: symbol, accessibilityDescription: label)
+        imagePosition = title.isEmpty ? .imageOnly : .imageLeading
+        symbolConfiguration = .init(pointSize: 13, weight: .medium)
+    }
+    private var iconSymbol: String?
+    func icon(_ symbol: String, _ label: String) {
+        guard iconSymbol != symbol || toolTip != label || !title.isEmpty else { return }
+        iconSymbol = symbol
+        title = ""; setImage(symbol, label: label)
+        toolTip = label; setAccessibilityLabel(label)
+    }
+    func textOnly(_ label: String) {
+        iconSymbol = nil
+        image = nil; imagePosition = .noImage; title = label
+        toolTip = nil; setAccessibilityLabel(label)
+    }
+    func showCopied() {
+        copyFeedback?.cancel()
+        image = DesignAssets.image("Check"); toolTip = "已复制完整 Prompt"
+        NSAccessibility.post(element: self, notification: .announcementRequested,
+                             userInfo: [.announcement: "已复制完整 Prompt", .priority: NSAccessibilityPriorityLevel.medium.rawValue])
+        copyFeedback = Task { [weak self] in
+            do { try await Task.sleep(nanoseconds: 1_200_000_000) } catch { return }
+            self?.resetCopied()
+        }
+    }
+    func resetCopied() {
+        copyFeedback?.cancel(); copyFeedback = nil
+        icon("doc.on.doc", "复制完整 Prompt")
+    }
     private var tracking: NSTrackingArea?
     convenience init(title: String, symbol: String? = nil, primary: Bool = false, target: AnyObject?, action: Selector?) {
         self.init(frame: .zero)
@@ -64,36 +111,54 @@ final class ActionButton: NSButton {
         bezelStyle = .regularSquare
         font = .systemFont(ofSize: 13, weight: .medium)
         focusRingType = .exterior
-        if let symbol {
-            let assets = ["doc.on.doc": "Copy", "arrow.up.right": "Insert", "chevron.left": "Back", "xmark": "Close", "plus": "Plus", "pencil": "Edit", "checkmark": "Check", "chart.bar": "Chart", "square.grid.2x2": "Grid", "list.bullet": "List"]
-            image = assets[symbol].flatMap { DesignAssets.image($0) } ?? NSImage(systemSymbolName: symbol, accessibilityDescription: title)
-            imagePosition = title.isEmpty ? .imageOnly : .imageLeading
-            symbolConfiguration = .init(pointSize: 13, weight: .medium)
-        }
+        if let symbol { setImage(symbol, label: title) }
         wantsLayer = true
         layer?.cornerRadius = 10
         setAccessibilityRole(.button)
         refresh()
     }
     override var isEnabled: Bool { didSet { refresh() } }
-    override var isHighlighted: Bool { didSet { refresh() } }
+    override var isHighlighted: Bool { didSet { refresh(duration: isHighlighted ? 0 : 0.12) } }
+    override func becomeFirstResponder() -> Bool {
+        let accepted = super.becomeFirstResponder()
+        if accepted { keyboardFocus = true; refresh() }
+        return accepted
+    }
+    override func resignFirstResponder() -> Bool {
+        let accepted = super.resignFirstResponder()
+        if accepted { keyboardFocus = false; refresh() }
+        return accepted
+    }
+    private var keyboardFocus = false
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         if let tracking { removeTrackingArea(tracking) }
         let area = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self)
         addTrackingArea(area); tracking = area
     }
-    override func mouseEntered(with event: NSEvent) { hovered = true; refresh() }
-    override func mouseExited(with event: NSEvent) { hovered = false; refresh() }
-    private func refresh() {
-        contentTintColor = ink ?? Theme.text
-        if !isEnabled { contentTintColor = Theme.tertiary }
-        let fill: NSColor = (primary || selectedStyle) && isEnabled
-            ? (isHighlighted ? Theme.hex(0x353535) : hovered ? Theme.hex(0x323232) : Theme.selection)
-            : NSColor(white: 1, alpha: !isEnabled ? 0 : isHighlighted ? 0.12 : hovered ? 0.06 : 0)
-        layer?.backgroundColor = fill.cgColor
-        layer?.borderWidth = outlined ? 1 : 0
-        layer?.borderColor = Theme.border.cgColor
+    override func mouseEntered(with event: NSEvent) {
+        hovered = true; refresh(duration: 0.10)
+    }
+    override func mouseExited(with event: NSEvent) {
+        hovered = false; refresh(duration: 0.12)
+    }
+    private func refresh(duration: Double = 0) {
+        let hot = isEnabled && hovered
+        let down = isEnabled && isHighlighted
+        let solid = (primary || selectedStyle) && isEnabled
+        contentTintColor = !isEnabled ? Theme.tertiary : (segmentStyle && hot ? Theme.text : ink ?? Theme.text)
+        let fill: NSColor
+        if segmentStyle {
+            fill = down ? NSColor(white: 1, alpha: 0.08) : .clear
+        } else if solid {
+            fill = down ? Theme.hex(0x4B4B4B) : hot ? Theme.hex(0x323232) : Theme.selection
+        } else {
+            fill = NSColor(white: 1, alpha: down ? 0.20 : hot ? 0.08 : 0)
+        }
+        let focus = keyboardFocus && isEnabled
+        let border: NSColor = focus ? Theme.accent : !segmentStyle && (down || hot) ? Theme.hex(down ? 0x858585 : 0x666666) : outlined ? Theme.border : .clear
+        layer?.borderWidth = focus ? 2 : 1
+        ControlFeedback.paint(layer, fill: fill, border: border, duration: down || !isEnabled ? 0 : duration)
     }
 }
 

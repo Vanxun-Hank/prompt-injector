@@ -101,7 +101,7 @@ struct DiagnosticRecord: Codable {
 
 /// Bounded JSONL, serialized off the main thread. A lock also protects rotation across app instances.
 final class DiagnosticLog: @unchecked Sendable {
-    static let directory = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/Prompt Injector", isDirectory: true)
+    static let directory = ReviewSession.isolated ? ReviewSession.directory.appendingPathComponent("Logs") : FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/Prompt Injector", isDirectory: true)
     static let shared = DiagnosticLog(directory: directory)
     let directoryURL: URL
     let sessionID: UUID

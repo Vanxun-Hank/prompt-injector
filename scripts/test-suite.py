@@ -22,8 +22,10 @@ MERGE_ONLY = (
 )
 
 REQUIRED_BEHAVIOR = {
+    'segments/no-overshoot', 'segments/redirect', 'segments/visible-motion', 'segments/reduced-motion',
+    'workbench/progress-and-cancel', 'workbench/progress-clears', 'layout/short-error', 'layout/long-error',
     'toggle/visible-hides', 'motion/interrupted-show-remains-visible',
-    'copy/actual-pasteboard', 'minimum/plain-return-does-not-insert',
+    'copy/actual-pasteboard', 'copy/private-buffer', 'copy/permission-retained', 'minimum/plain-return-does-not-insert',
     'page-motion/rapid-navigation-preserves-state',
     'keyboard/command-return-routes-current-prompt', 'keyboard/detail-return-does-not-route-insertion',
     'management/save-failure-keeps-input', 'management/reopen-preserves-fields-and-id',
@@ -63,11 +65,12 @@ REQUIRED_BEHAVIOR = {
 }
 
 REQUIRED_CAPTURES = {'capture/' + name for name in (
+    'management-add-hover', 'management-add-pressed', 'management-search-focus', 'experience-generating',
     'minimum-categories', 'minimum-list', 'minimum-detail',
     'default-categories', 'default-shell', 'default-list',
     'default-detail', 'large-categories', 'large-list',
     'large-detail', 'minimum-long-content', 'minimum-permission-error',
-    'minimum-target-error', 'management-library', 'management-delete-confirmation',
+    'minimum-copy-recovery', 'minimum-target-error', 'management-library', 'management-delete-confirmation',
     'management-comparison', 'management-editor', 'management-original',
     'management-save-error', 'management-reading-original', 'management-reading-explanation',
     'management-inline-editor', 'management-inline-minimum', 'management-statistics',
@@ -191,7 +194,7 @@ def main():
             result['failedNativeChecks'] = [c['name'] for c in report['checks'] if c.get('passed') is not True]
             if exit_code or not validate_ui_report(report, build, ui, captures=captures):
                 raise RuntimeError('Native checks failed or report is incomplete/stale')
-            if captures:
+            if captures and env.get('PROMPT_INJECTOR_REVIEW') != '1':
                 # Keep the latest complete visual evidence separate from desktop-only runs.
                 (ROOT / 'artifacts/ui').mkdir(parents=True, exist_ok=True)
                 for path in ui.iterdir():

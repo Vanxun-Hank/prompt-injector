@@ -48,7 +48,10 @@ final class LauncherPanel: NSPanel {
         panel.routeKey = { [weak self] event in self?.handle(event) ?? false }
         launcher.onClose = { [weak self] in self?.hide() }
         launcher.onInsert = { [weak self] entry in self?.insert(entry) }
-        launcher.onPermission = { AccessibilityAccess.request() }
+        launcher.onPermission = { [weak self] in
+            if ReviewSession.isolated { self?.simulate(.targetLost) }
+            else { AccessibilityAccess.request() }
+        }
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
@@ -57,9 +60,12 @@ final class LauncherPanel: NSPanel {
         let showStart = ProcessInfo.processInfo.systemUptime
         let showID = UUID()
         DiagnosticLog.shared.write(.launcherShown, operationID: showID, fields: .init(targetBundleID: application?.bundleIdentifier))
-        injection.capture(application)
-        if injection.hasCapturedTarget { launcher.setInsertionFailure(nil) }
-        launcher.targetName = injection.targetName
+        if ReviewSession.interactive { launcher.setInsertionFailure(nil) }
+        if !ReviewSession.isolated {
+            injection.capture(application)
+            if injection.hasCapturedTarget { launcher.setInsertionFailure(nil) }
+            launcher.targetName = injection.targetName
+        }
         launcher.retryFailedLoad()
         if let window {
             presentation.show(window) {
@@ -94,7 +100,13 @@ final class LauncherPanel: NSPanel {
         // NSTextView owns selection, copy, navigation and IME composition on the detail page.
         return false
     }
+    private func simulate(_ failure: InjectionService.Failure) {
+        launcher.setInsertionFailure(failure)
+        launcher.showFeedback(failure.localizedDescription, error: true, permission: failure == .permission, persist: true)
+        DiagnosticLog.shared.write(.insertionBlocked, fields: .init(stage: "review", errorCode: failure.rawValue))
+    }
     private func insert(_ entry: PromptEntry) {
+        if ReviewSession.isolated { simulate(.permission); return }
         guard !isInserting else { return }
         isInserting = true; launcher.insertButton.isEnabled = false
         Task { @MainActor in

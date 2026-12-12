@@ -5,7 +5,7 @@ if CommandLine.arguments.contains("--import-deepseek-key-file") {
     exit(2)
 }
 
-if let index = CommandLine.arguments.firstIndex(of: "--import-openai-key-file"), CommandLine.arguments.count > index + 1 {
+if !ReviewSession.isolated, let index = CommandLine.arguments.firstIndex(of: "--import-openai-key-file"), CommandLine.arguments.count > index + 1 {
     do {
         try OpenAIKeychain.importFile(URL(fileURLWithPath: CommandLine.arguments[index + 1]))
         DiagnosticLog.shared.flush(); print("Keychain saved and verified; temporary input file cleared."); exit(0)
