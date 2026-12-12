@@ -180,6 +180,52 @@ final class NavigationTests: XCTestCase {
         XCTAssertEqual(view.promptTextView.string, entry("").prompt)
     }
 
+    @MainActor func testSegmentMeasurementTracksWidthTypographyAndEdits() throws {
+        let text = String(repeating: "一段要折行的正文，\(String(repeating: "宽", count: 30))。\n", count: 120)
+        func entry(_ prompt: String) -> PromptEntry {
+            .init(id: "same", categoryID: "coding", title: "标题", summary: "",
+                  originalExperience: "另一段", source: "", explanation: "", prompt: prompt)
+        }
+        let detail = DetailDocument(frame: NSRect(x: 0, y: 0, width: 560, height: 380))
+        detail.setEntry(entry(text))
+        let wide = detail.promptTextView.frame.height
+        let promptLayout = try XCTUnwrap(detail.promptTextView.layoutManager)
+        let scroll = detail.bodyScroll
+        scroll.restoreReadingPosition(215)
+        func toggle(_ i: Int) {
+            detail.segments.selectedIndex = i
+            detail.segments.onSelect?(i)
+        }
+        toggle(1)
+        XCTAssertEqual(detail.activeTextView.string, "另一段")
+        toggle(0)
+        XCTAssertTrue(detail.promptTextView.layoutManager === promptLayout)
+        XCTAssertTrue(detail.promptTextView.isSelectable)
+        XCTAssertFalse(detail.promptTextView.isEditable)
+        XCTAssertEqual(detail.promptTextView.frame.height, wide)
+        XCTAssertEqual(scroll.contentView.bounds.minY, 215, accuracy: 1)
+        toggle(1)
+        detail.arrange(width: 310, height: 240)
+        toggle(0)
+        XCTAssertGreaterThan(detail.promptTextView.frame.height, wide)
+        detail.compact = true
+        let reference = DetailDocument(frame: detail.frame)
+        reference.compact = true
+        reference.setEntry(entry(text))
+        XCTAssertEqual(detail.promptTextView.frame.height, reference.promptTextView.frame.height)
+        let view = detail.promptTextView
+        let layout = try XCTUnwrap(view.layoutManager)
+        let container = try XCTUnwrap(view.textContainer)
+        layout.ensureLayout(for: container)
+        XCTAssertEqual(view.frame.height, ceil(layout.usedRect(for: container).height) + 2, accuracy: 1)
+        toggle(1)
+        detail.setEntry(entry("已编辑"))
+        toggle(0)
+        XCTAssertEqual(view.string, "已编辑")
+        XCTAssertLessThan(view.frame.height, 40)
+        XCTAssertEqual(scroll.contentView.bounds.minY, 0)
+    }
+
     @MainActor func testOnlyFencedCodeUsesMonospacedFont() {
         let entry = PromptEntry(id: "test", categoryID: "coding", title: "中文标题", summary: "说明", originalExperience: "原文", source: "测试", explanation: "解释", prompt: "普通文字\n```swift\nlet value = 1\n```\n继续说明")
         let view = DetailDocument(frame: NSRect(x: 0, y: 0, width: 360, height: 300))

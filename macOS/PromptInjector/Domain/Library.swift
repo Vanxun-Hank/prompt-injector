@@ -181,7 +181,9 @@ final class PromptLibrary {
             managed({ try $0.categoryCatalog() }, completion: { continuation.resume(with: $0) })
         }
     }
-    private func experience<T>(_ operation: @escaping (ExperienceRepository) throws -> T) async throws -> T {
+    // Keep revision capture and dispatch on the same actor. An executor hop
+    // before enqueue can put revision N+1 ahead of N. SQL stays on queue.
+    @MainActor private func experience<T>(_ operation: @escaping (ExperienceRepository) throws -> T) async throws -> T {
         try await withCheckedThrowingContinuation { continuation in
             managed({ repository in
                 guard let repository = repository as? ExperienceRepository else { throw LibraryFailure.readOnly }
@@ -191,7 +193,7 @@ final class PromptLibrary {
     }
 
     func experienceDraft() async throws -> ExperienceSession? { try await experience { try $0.experienceDraft() } }
-    func storeExperienceDraft(_ session: ExperienceSession) async throws { try await experience { try $0.storeExperienceDraft(session) } }
+    @MainActor func storeExperienceDraft(_ session: ExperienceSession) async throws { try await experience { try $0.storeExperienceDraft(session) } }
     func saveExperiences(_ session: ExperienceSession) async throws -> [PromptEntry] {
         let saved = try await experience { try $0.saveExperiences(session) }
         await MainActor.run {

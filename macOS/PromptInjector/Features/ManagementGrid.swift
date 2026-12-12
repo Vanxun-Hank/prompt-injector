@@ -123,7 +123,7 @@ private final class CardSurface: SurfaceView {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     func setItems(_ values: [ManagedSummary], selected: String?) {
         items = values; collection.reloadData(); empty.isHidden = !values.isEmpty
-        if let index = values.firstIndex(where: { $0.summary.id == selected }) { collection.selectionIndexPaths = [IndexPath(item: index, section: 0)] }
+        if let selected, let index = values.firstIndex(where: { $0.summary.id == selected }) { collection.selectionIndexPaths = [IndexPath(item: index, section: 0)] }
         needsLayout = true
     }
     func collectionView(_ collectionView: NSCollectionView, numberOfItemsInSection section: Int) -> Int { items.count }

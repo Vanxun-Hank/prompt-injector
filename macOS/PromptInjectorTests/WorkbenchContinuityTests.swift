@@ -35,6 +35,26 @@ final class WorkbenchContinuityTests: XCTestCase {
         model.beginAddition(); XCTAssertTrue(model.showingInput)
     }
 
+    @MainActor func testConcurrentDraftsReachSQLiteInRevisionOrder() async throws {
+        let (dir, repo) = ExperienceTests().repository()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let model = ExperienceController(session: .init(), library: PromptLibrary(repository: repo),
+                                         service: ControlledExperienceService())
+        let tasks = (0..<64).map { i in
+            Task { @MainActor in
+                model.changeInput("并发草稿 \(i)")
+                try await model.persist()
+            }
+        }
+        var conflicts = 0
+        for task in tasks {
+            do { try await task.value }
+            catch LibraryFailure.conflict { conflicts += 1 }
+        }
+        XCTAssertEqual(conflicts, 0)
+        XCTAssertEqual(try repo.experienceDraft(), model.session)
+    }
+
     @MainActor func testOneFailedParallelRequestKeepsOtherResultsByID() async throws {
         let fixtures = ExperienceTests(), (dir, repo) = fixtures.repository()
         defer { try? FileManager.default.removeItem(at: dir) }

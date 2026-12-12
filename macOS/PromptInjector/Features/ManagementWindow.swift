@@ -267,6 +267,7 @@ final class ManagementSummaryCell: NSTableCellView {
     var onSelect: ((ManagedSummary) -> Void)?
     private(set) var items: [ManagedSummary] = []
     private var settingSelection = false
+    private var hasDisplayedItems = false
     private var entry: PromptEntry?
     var categories: [PromptCategory] = [] { didSet { grid.categories = categories; table.reloadData(); setEntry(entry) } }
     override init(frame: NSRect) {
@@ -296,6 +297,10 @@ final class ManagementSummaryCell: NSTableCellView {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     func showCopied() { copyButton.showCopied() }
     func setItems(_ items: [ManagedSummary], selecting id: String?) {
+        // While typing we clear stale results immediately. Avoid rebuilding an
+        // already empty grid, selection and preview for every superseded query.
+        if hasDisplayedItems && self.items.isEmpty && items.isEmpty && entry == nil { return }
+        hasDisplayedItems = true
         settingSelection = true; self.items = items; table.reloadData()
         if !items.isEmpty {
             let index = id.flatMap { id in items.firstIndex { $0.summary.id == id } } ?? 0

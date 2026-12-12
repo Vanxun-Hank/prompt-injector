@@ -19,6 +19,42 @@ final class ManagementTests: XCTestCase {
         var db: OpaquePointer?; XCTAssertEqual(sqlite3_open(url.path, &db), SQLITE_OK); defer { sqlite3_close(db) }
         XCTAssertEqual(sqlite3_exec(db, command, nil, nil, nil), SQLITE_OK)
     }
+
+    func testWarmSearchMatchesSQLiteAndTracksOtherWriters() throws {
+        let local = repo(), other = repo()
+        let a = entry(id: "aa", title: "É cafe\u{301} 100%_ AbC\0甲😀")
+        try local.save(a, replacing: nil)
+        let cold = repo()
+        _ = try local.managedSummaries(category: nil, query: "")
+        for term in ["é", "É", "café", "cafe\u{301}", "100%_", "abc", "\0甲", "😀", "有_符号", "完整原文", "作者 / 来源", "😀有"] {
+            for category: String? in [nil, "", "coding", "review"] {
+                XCTAssertEqual(try local.managedSummaries(category: category, query: term),
+                               try cold.managedSummaries(category: category, query: term), term)
+            }
+        }
+        let before = try local.summaries(in: "coding")
+        XCTAssertTrue(before.contains { $0.id == a.id })
+        let b = entry(id: a.id, category: "review", title: "第二版本")
+        try other.save(b, replacing: a)
+        XCTAssertFalse(try local.summaries(in: "coding").contains { $0.id == a.id })
+        XCTAssertEqual(try local.managedSummaries(category: "review", query: "第二版本").map(\.summary.id), [a.id])
+        _ = try local.managedSummaries(category: nil, query: "")
+        _ = try local.summaries(in: "review")
+        try local.save(a, replacing: b)
+        XCTAssertTrue(try local.managedSummaries(category: nil, query: "第二版本").isEmpty)
+        XCTAssertFalse(try local.summaries(in: "review").contains { $0.id == a.id })
+
+        let snapshot = try local.managedSummaries(category: nil, query: "")
+        XCTAssertNil(SummarySnapshot(snapshot, budget: 1))
+        XCTAssertEqual(SummarySnapshot([])?.matching(category: nil, query: "abc"), [])
+        XCTAssertEqual(try local.managedSummaries(category: "coding", query: ""),
+                       try cold.managedSummaries(category: "coding", query: ""))
+        _ = try local.summaries(in: "coding")
+        try other.deleteEntry(a)
+        XCTAssertFalse(try local.managedSummaries(category: nil, query: "").contains { $0.summary.id == a.id })
+        XCTAssertFalse(try local.summaries(in: "coding").contains { $0.id == a.id })
+    }
+
     func testCreateRetryReopenAndJSONRoundTripKeepEveryFieldAndStableID() throws {
         let value = entry(), repository = repo()
         try repository.save(value, replacing: nil); try repository.save(value, replacing: nil)

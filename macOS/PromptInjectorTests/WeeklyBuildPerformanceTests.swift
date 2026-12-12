@@ -190,5 +190,154 @@ final class WeeklyBuildPerformanceTests: XCTestCase {
             try repository.recordUsage(entry, kind: .copy, date: Date())
         }
     }
+
+    // Measure actual segment actions, not button tracking, animation duration or display refresh.
+    @MainActor func testSegmentRoundTrips() throws {
+        let long = String(repeating: "核对输入、输出与缺失信息。\n", count: 5000)
+        let sample = PromptEntry(id: "large", categoryID: "coding", title: "长文", summary: "",
+                                 originalExperience: long, source: "", explanation: "说明", prompt: long)
+        let detail = DetailDocument(frame: NSRect(x: 0, y: 0, width: 572, height: 380))
+        let start = clock.systemUptime
+        detail.setEntry(sample)
+        elapsed("launcherLongFirst", from: start)
+        let management = ManagementLibraryView(frame: NSRect(x: 0, y: 0, width: 900, height: 700))
+        management.presentation = .detail
+        management.setEntry(sample)
+        management.layoutSubtreeIfNeeded()
+        for _ in 0..<11 {
+            let t = clock.systemUptime
+            for i in [1, 0] {
+                detail.segments.selectedIndex = i
+                detail.segments.onSelect?(i)
+                detail.layoutSubtreeIfNeeded()
+            }
+            elapsed("launcherRoundTrip", from: t)
+            XCTAssertTrue(detail.activeTextView === detail.promptTextView)
+            XCTAssertEqual(detail.activeTextView.string, sample.prompt)
+            let read = clock.systemUptime
+            for i in [1, 2, 0] {
+                management.segments.selectedIndex = i
+                management.segments.onSelect?(i)
+                management.layoutSubtreeIfNeeded()
+            }
+            elapsed("managementRoundTrip", from: read)
+            XCTAssertEqual(management.document.text.string, sample.prompt)
+        }
+    }
+
+    @MainActor func testSearchAndNavigation() async throws {
+        _ = try seedLargeLibrary()
+        let library = PromptLibrary(repository: repository)
+        let start = clock.systemUptime
+        let manager = ManagementWindowController(library: library)
+        await drain(library)
+        manager.root.layoutSubtreeIfNeeded()
+        elapsed("managementFirstGrid", from: start)
+        XCTAssertEqual(manager.root.libraryView.items.count, 20007)
+        let launcher = LauncherView(library: library)
+        await drain(library)
+        for i in 0..<11 {
+            let t = clock.systemUptime
+            let results = try repository.managedSummaries(category: nil, query: "TITLE \(15000 + i)")
+            elapsed("distinctSearch", from: t)
+            XCTAssertEqual(results.map(\.summary.id), ["p\(15000 + i)"])
+            let ui = clock.systemUptime
+            manager.root.search.field.stringValue = "title \(15900 + i)"
+            manager.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification))
+            await drain(library)
+            manager.root.layoutSubtreeIfNeeded()
+            elapsed("distinctGrid", from: ui)
+            XCTAssertEqual(manager.root.libraryView.items.map(\.summary.id), ["p\(15900 + i)"])
+            let list = clock.systemUptime
+            launcher.navigate(to: .entries("coding"), animate: false)
+            await drain(library)
+            launcher.layoutSubtreeIfNeeded()
+            elapsed("launcherList", from: list)
+            XCTAssertGreaterThan(launcher.numberOfRows(in: launcher.table), 19000)
+            launcher.navigate(to: .categories, animate: false)
+            await drain(library)
+        }
+    }
+
+    // Include glyph drawing in both directions, so moving work to paint isn't a false win.
+    @MainActor func testLauncherViewportPaint() throws {
+        for lines in [30, 5000] {
+            let long = String(repeating: "核对输入、输出与缺失信息。\n", count: lines)
+            let sample = PromptEntry(id: "paint", categoryID: "coding", title: "长文", summary: "",
+                                     originalExperience: "原文\n" + long, source: "", explanation: "说明", prompt: long)
+            let view = DetailDocument(frame: NSRect(x: 0, y: 0, width: 572, height: 380))
+            let host = NSWindow(contentRect: view.frame, styleMask: .borderless, backing: .buffered, defer: false)
+            host.contentView = view
+            view.setEntry(sample)
+            let scroll = view.bodyScroll
+            let bitmap = try XCTUnwrap(scroll.bitmapImageRepForCachingDisplay(in: scroll.bounds))
+            for _ in 0..<11 {
+                let start = clock.systemUptime
+                for i in [1, 0] {
+                    view.segments.selectedIndex = i
+                    view.segments.onSelect?(i)
+                    view.layoutSubtreeIfNeeded()
+                    scroll.cacheDisplay(in: scroll.bounds, to: bitmap)
+                }
+                elapsed("launcherPaintRoundTrip\(lines)", from: start)
+                XCTAssertEqual(view.activeTextView.string, sample.prompt)
+                // Ensure the viewport really painted text, including after a cache hit.
+                let ink = (0..<min(bitmap.pixelsHigh, 100)).contains { y in
+                    (0..<min(bitmap.pixelsWide, 100)).contains { x in
+                        (bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB)?.redComponent ?? 0) > 0.55
+                    }
+                }
+                XCTAssertTrue(ink)
+            }
+        }
+    }
+
+
+    // Run by itself. Includes the XCTest host and AppKit, not the user's application.
+    @MainActor func testPanelIdle() async throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["PI_IDLE"] == "1")
+        let library = PromptLibrary(repository: repository)
+        let panel = LauncherWindowController(library: library)
+        await drain(library)
+        let window = try XCTUnwrap(panel.window)
+        window.delegate = nil
+        var timebase = mach_timebase_info_data_t()
+        XCTAssertEqual(mach_timebase_info(&timebase), KERN_SUCCESS)
+        let secondsPerTick = Double(timebase.numer) / Double(timebase.denom) / 1e9
+        for visible in [true, false] {
+            if visible { panel.presentation.show(window) }
+            else { panel.presentation.hide(window, animated: false) }
+            try await Task.sleep(nanoseconds: 800_000_000)
+            for i in 0...10 {
+                if i > 0 { try await Task.sleep(nanoseconds: 1_000_000_000) }
+                XCTAssertEqual(window.isVisible, visible)
+                var info = proc_taskinfo()
+                let size = Int32(MemoryLayout.size(ofValue: info))
+                XCTAssertEqual(proc_pidinfo(getpid(), PROC_PIDTASKINFO, 0, &info, size), size)
+                let cpu = Double(info.pti_total_user + info.pti_total_system) * secondsPerTick
+                print("IDLE \(visible) \(clock.systemUptime) \(cpu) \(info.pti_resident_size)")
+            }
+        }
+    }
+
+    @MainActor func testPanelPresentation() async throws {
+        let library = PromptLibrary(repository: repository)
+        let start = clock.systemUptime
+        let panel = LauncherWindowController(library: library)
+        await drain(library)
+        panel.launcher.layoutSubtreeIfNeeded()
+        elapsed("launcherInit", from: start)
+        let window = try XCTUnwrap(panel.window)
+        window.delegate = nil // Don't persist geometry in this process.
+        for _ in 0..<11 {
+            let t = clock.systemUptime
+            panel.presentation.show(window)
+            window.makeFirstResponder(panel.launcher.table)
+            window.displayIfNeeded()
+            elapsed("launcherPresent", from: t)
+            XCTAssertTrue(window.isVisible)
+            panel.presentation.hide(window, animated: false)
+        }
+    }
 }
 #endif

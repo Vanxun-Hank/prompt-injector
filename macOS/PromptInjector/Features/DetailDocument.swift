@@ -1,20 +1,72 @@
 import AppKit
 
+/// A read-only section owns its TextKit stack, independent of the view displaying it.
+/// Detaching a stack keeps the laid-out glyphs but exposes no text while hidden.
+@MainActor private final class ReadingSection {
+    private final class Layout {
+        let storage = NSTextStorage()
+        let container = NSTextContainer(containerSize: NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude))
+        init() {
+            let manager = NSLayoutManager()
+            manager.backgroundLayoutEnabled = false
+            storage.addLayoutManager(manager)
+            container.lineFragmentPadding = 0
+            manager.addTextContainer(container)
+        }
+    }
+
+    private let empty = Layout()
+    private var content: Layout?
+    let view: NSTextView
+    let label: NSTextField
+    init(_ title: String) {
+        label = Theme.label(title, size: 12, weight: .medium, color: Theme.secondary)
+        view = ReviewSession.isolated ? ReviewTextView(frame: .zero, textContainer: empty.container)
+                                      : NSTextView(frame: .zero, textContainer: empty.container)
+        view.setAccessibilityLabel(title)
+    }
+
+    func hide() {
+        guard let content, content.container.textView != nil else { return }
+        view.setSelectedRange(NSRange(location: 0, length: 0))
+        content.container.textView = nil
+        empty.container.textView = view
+    }
+
+    func reset() {
+        hide()
+        content = nil
+    }
+
+    func show(_ body: @autoclosure () -> NSAttributedString) {
+        if content == nil {
+            let layout = Layout()
+            layout.storage.setAttributedString(body())
+            content = layout
+        }
+        empty.container.textView = nil
+        content?.container.textView = view
+    }
+}
+
 /// One quiet container, separated by rules rather than a stack of individual cards.
 final class DetailDocument: NSView {
     override var isFlipped: Bool { true }
     let heading = ReviewSession.textView()
     let box = NSView()
-    let promptTextView = ReviewSession.textView()
+    private let sections = ["原始经验", "来源", "解释", "Prompt"].map { ReadingSection($0) }
+    var promptTextView: NSTextView { sections[3].view }
     let segments = ChoiceSegments(["Prompt", "经验与来源"])
     let bodyScroll = NSScrollView()
     private let sectionHost = FlippedView()
     private var entry: PromptEntry?
-    var activeTextView: NSTextView { sections.first { !$0.1.isHidden }?.1 ?? promptTextView }
-    private var sections: [(NSTextField, NSTextView)] = []
+    var activeTextView: NSTextView { sections.first { !$0.view.isHidden }?.view ?? promptTextView }
     private var rules: [PassiveView] = []
     private var arranging = false
     private var positions = ReadingPositions()
+    // Keep only the current entry's rendered runs and most recent measured width.
+    // Hidden text views remain empty and aren't exposed to assistive technology.
+    private var measures = [ObjectIdentifier: (width: CGFloat, height: CGFloat)]()
     var shortError = false
     var compact = false {
         didSet { if oldValue != compact, let entry { setEntry(entry) } }
@@ -37,20 +89,16 @@ final class DetailDocument: NSView {
         bodyScroll.automaticallyAdjustsContentInsets = false; bodyScroll.documentView = sectionHost
         box.addSubview(bodyScroll); addSubview(segments)
         segments.onSelect = { [weak self] _ in
-            guard let self, let entry = self.entry else { return }
+            guard let self, self.entry != nil else { return }
             let y = self.positions.switchTo(self.segments.selectedIndex, leaving: self.bodyScroll.contentView.bounds.minY)
             PageTransition.fade(self.bodyScroll, duration: 0.12)
-            self.setEntry(entry)
-            self.bodyScroll.restoreReadingPosition(y)
+            self.displaySegment(offset: y)
             self.window?.makeFirstResponder(self.activeTextView)
         }
-        for name in ["原始经验", "来源", "解释", "Prompt"] {
-            let label = Theme.label(name, size: 12, weight: .medium, color: Theme.secondary)
-            let text = name == "Prompt" ? promptTextView : ReviewSession.textView()
-            configure(text)
-            text.setAccessibilityLabel(name)
-            sectionHost.addSubview(label); sectionHost.addSubview(text)
-            sections.append((label, text))
+        for section in sections {
+            configure(section.view)
+            sectionHost.addSubview(section.label)
+            sectionHost.addSubview(section.view)
         }
         for _ in 0..<3 {
             let rule = PassiveView(); rule.wantsLayer = true
@@ -74,21 +122,26 @@ final class DetailDocument: NSView {
         positions.select(entry.id)
         if changed { segments.selectedIndex = 0 }
         self.entry = entry
+        sections.forEach { $0.reset() }
+        measures.removeAll()
         heading.textStorage?.setAttributedString(Theme.body(entry.title, size: 18, lineHeight: 26, weight: .medium))
         heading.toolTip = entry.title
+        displaySegment(offset: y)
+    }
+    private func displaySegment(offset: CGFloat) {
+        guard let entry else { return }
         for (index, text) in [entry.originalExperience, entry.source, entry.explanation, entry.prompt].enumerated() {
             let hidden = text.isEmpty || (segments.selectedIndex == 0 ? index != 3 : index == 3)
-            let view = sections[index].1
             if hidden {
-                if !view.string.isEmpty { view.string = "" }
+                sections[index].hide()
             } else {
-                view.textStorage?.setAttributedString(body(text, size: compact ? 13 : 14, fencedCode: index == 3))
+                sections[index].show(body(text, size: compact ? 13 : 14, fencedCode: index == 3))
             }
-            sections[index].0.isHidden = hidden || index == 3
-            sections[index].1.isHidden = hidden
+            sections[index].label.isHidden = hidden || index == 3
+            sections[index].view.isHidden = hidden
         }
         arrange(width: frame.width)
-        bodyScroll.restoreReadingPosition(y)
+        bodyScroll.restoreReadingPosition(offset)
     }
     private func body(_ text: String, size: CGFloat, weight: NSFont.Weight = .regular, color: NSColor = Theme.text, fencedCode: Bool = false) -> NSAttributedString {
         let paragraph = NSMutableParagraphStyle()
@@ -109,10 +162,17 @@ final class DetailDocument: NSView {
         return output
     }
     @discardableResult private func position(_ text: NSTextView, x: CGFloat, y: CGFloat, width: CGFloat) -> CGFloat {
+        let id = ObjectIdentifier(text)
+        if let previous = measures[id], previous.width == width {
+            text.frame = NSRect(x: x, y: y, width: width, height: previous.height)
+            return previous.height
+        }
         text.frame = NSRect(x: x, y: y, width: width, height: 20)
         text.textContainer?.containerSize = NSSize(width: width, height: CGFloat.greatestFiniteMagnitude)
-        if let container = text.textContainer { text.layoutManager?.ensureLayout(for: container) }
-        let height = ceil(text.layoutManager?.usedRect(for: text.textContainer!).height ?? 20) + 2
+        guard let container = text.textContainer, let layout = text.layoutManager else { return 20 }
+        layout.ensureLayout(for: container)
+        let height = ceil(layout.usedRect(for: container).height) + 2
+        measures[id] = (width, height)
         text.frame.size.height = height
         return height
     }
@@ -133,11 +193,11 @@ final class DetailDocument: NSView {
         bodyScroll.frame = NSRect(x: 16, y: inset, width: max(40, width - 32), height: max(20, box.bounds.height - 2 * inset))
         var y: CGFloat = 0
         var ruleIndex = 0
-        let visible = sections.filter { !$0.1.isHidden }
+        let visible = sections.filter { !$0.view.isHidden }
         for (index, section) in visible.enumerated() {
             let textWidth = bodyScroll.contentSize.width
-            if !section.0.isHidden { section.0.frame = NSRect(x: 0, y: y, width: textWidth, height: 16); y += 24 }
-            y += position(section.1, x: 0, y: y, width: textWidth)
+            if !section.label.isHidden { section.label.frame = NSRect(x: 0, y: y, width: textWidth, height: 16); y += 24 }
+            y += position(section.view, x: 0, y: y, width: textWidth)
             y += 12
             if index < visible.count - 1 {
                 rules[ruleIndex].isHidden = false

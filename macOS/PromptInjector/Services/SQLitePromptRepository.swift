@@ -136,6 +136,29 @@ final class SQLitePromptRepository: ManagedPromptRepository {
         var pendingRowID: Int64?
     }
     private var lastUsage: CachedUsage?
+
+    private struct ReadVersion: Equatable {
+        let external: Int64
+        let local: Int64
+    }
+    private var readVersion: ReadVersion?
+    private var managementSnapshot: SummarySnapshot?
+    private var lastList: (category: String, values: [PromptSummary])?
+    private let listBudget = 4 * 1024 * 1024
+
+    // Check both other connections' commits and writes on this connection.
+    // Sample before reading: a racing commit then forces another miss, never a stale hit.
+    private func validateSnapshots() throws {
+        guard let version = try rows("PRAGMA main.data_version", decode: { sqlite3_column_int64($0, 0) }).first else {
+            throw SQLiteFailure(code: SQLITE_ERROR)
+        }
+        let current = ReadVersion(external: version, local: sqlite3_total_changes64(db))
+        if current != readVersion {
+            managementSnapshot = nil
+            lastList = nil
+            readVersion = current
+        }
+    }
     // Test seam for SQLite's column authorizer, installed after migration and before any page query.
     var didOpen: ((OpaquePointer) -> Void)?
     init(url: URL, logger: DiagnosticLog = .shared, seed: @escaping () throws -> [PromptEntry] = PromptSeed.entries) {
@@ -211,9 +234,19 @@ final class SQLitePromptRepository: ManagedPromptRepository {
     }
     func summaries(in category: String) throws -> [PromptSummary] {
         try query("list") {
-            try rows("SELECT id, category_id, title, summary FROM prompts WHERE category_id = ? ORDER BY sort_order, id", [category]) {
+            try validateSnapshots()
+            if let lastList, lastList.category.utf8.elementsEqual(category.utf8) { return lastList.values }
+            let values: [PromptSummary] = try rows("SELECT id, category_id, title, summary FROM prompts WHERE category_id = ? ORDER BY sort_order, id", [category]) {
                 .init(id: self.text($0, 0), categoryID: self.text($0, 1), title: self.text($0, 2), summary: self.text($0, 3))
             }
+            // Keep only the last launcher list, without source or body fields.
+            var cost = values.count * MemoryLayout<PromptSummary>.stride
+            for item in values {
+                cost += item.id.utf8.count + item.categoryID.utf8.count + item.title.utf8.count + item.summary.utf8.count
+                if cost > listBudget { break }
+            }
+            lastList = cost <= listBudget ? (category, values) : nil
+            return values
         }
     }
     func entry(id: String, category: String) throws -> PromptEntry? {
@@ -226,9 +259,15 @@ final class SQLitePromptRepository: ManagedPromptRepository {
     }
     func managedSummaries(category: String?, query search: String) throws -> [ManagedSummary] {
         try query("management-list") {
+            let scope = category.flatMap { $0.isEmpty ? nil : $0 }
+            let fullList = scope == nil && search.isEmpty
+            if managementSnapshot != nil || fullList {
+                try validateSnapshots()
+                if let managementSnapshot { return managementSnapshot.matching(category: scope, query: search) }
+            }
             // instr treats percent, underscore and quotes literally; body fields are never searched.
             var filters: [String] = [], bindings: [String] = []
-            if let category, !category.isEmpty {
+            if let category = scope {
                 filters.append("category_id = ?")
                 bindings.append(category)
             }
@@ -237,9 +276,11 @@ final class SQLitePromptRepository: ManagedPromptRepository {
                 bindings += [search, search]
             }
             let predicate = filters.isEmpty ? "" : " WHERE " + filters.joined(separator: " AND ")
-            return try rows("SELECT id, category_id, title, summary, source FROM prompts" + predicate + " ORDER BY sort_order", bindings) {
+            let result = try rows("SELECT id, category_id, title, summary, source FROM prompts" + predicate + " ORDER BY sort_order", bindings) {
                 ManagedSummary(summary: .init(id: self.text($0, 0), categoryID: self.text($0, 1), title: self.text($0, 2), summary: self.text($0, 3)), source: self.text($0, 4))
             }
+            if fullList { managementSnapshot = SummarySnapshot(result) }
+            return result
         }
     }
     func save(_ entry: PromptEntry, replacing original: PromptEntry?) throws {
