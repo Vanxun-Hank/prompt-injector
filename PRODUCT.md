@@ -38,6 +38,7 @@
 ## Capabilities and Constraints
 
 - Stage 1 已在当前 macOS / Codex 普通主输入框范围完成调用闭环与验收。阶段状态见 [roadmap](docs/roadmap.md)。
+- 打开 App、点击 Dock 或点按菜单栏图标时显示管理窗口。仅用唤醒快捷键呼出浮窗。右键或按住 Control 点按菜单栏图标可使用原菜单。
 - 同一浮窗逐层切换，支持鼠标、方向键、Return、Shift + Return 与 Escape。隐藏后再次显示保留当前页面、选择和滚动。
 - 默认全局快捷键为 `⇧⌥Space`，菜单可改为 `⌃⇧Space`；可见时再次按下会隐藏，即使已切到其他应用。
 - 浮窗详情保留原始经验、来源、解释、Prompt 四个独立字段，正文只读可选；长内容在独立管理窗口编辑。

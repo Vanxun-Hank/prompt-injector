@@ -410,10 +410,20 @@ extension AppDelegate {
         check("management/native-close-hides", !window.isVisible)
         controller.show(capturing: nil)
         _ = applicationShouldHandleReopen(NSApp, hasVisibleWindows: controller.window?.isVisible == true)
-        check("management/reopen-keeps-launcher", controller.isPresented && !window.isVisible)
+        check("management/reopen-from-launcher", !controller.isPresented && window.isVisible && management === manager)
         controller.hide(animated: false)
+        window.orderOut(nil)
         _ = applicationShouldHandleReopen(NSApp, hasVisibleWindows: false)
-        check("management/dock-reopens-closed-window", window.isVisible)
+        check("management/dock-reopens-closed-window", window.isVisible && management === manager && !controller.isPresented)
+        window.miniaturize(nil)
+        await until { window.isMiniaturized }
+        _ = applicationShouldHandleReopen(NSApp, hasVisibleWindows: window.isVisible)
+        await until { !window.isMiniaturized }
+        check("management/reopen-minimized", window.isVisible && !window.isMiniaturized && management === manager)
+        toggle()
+        _ = applicationShouldHandleReopen(NSApp, hasVisibleWindows: true)
+        check("management/reopen-both-visible", window.isVisible && !controller.isPresented && management === manager)
+        controller.hide(animated: false)
         enteredFullScreen = false; exitedFullScreen = false
         window.toggleFullScreen(nil)
         await until { enteredFullScreen }

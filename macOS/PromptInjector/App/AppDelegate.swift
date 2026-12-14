@@ -5,19 +5,18 @@ import Carbon
     var verificationDatabaseDirectory: URL?
     var controller: LauncherWindowController?
     var management: ManagementWindowController?
-    private var status: NSStatusItem?
+    private(set) var status: NSStatusItem?
     private var hotKey: EventHotKeyRef?
     private var hotKeyHandler: EventHandlerRef?
     private var lastExternalApp: NSRunningApplication?
     private var shortcutItems: [NSMenuItem] = []
-    private var openItem: NSMenuItem?
     private var terminationReady = false
     private var terminationInProgress = false
     private var applicationLibrary: PromptLibrary?
     private var selectedShortcut: Int { ShortcutPreference.resolve(UserDefaults.standard.integer(forKey: "launcher.shortcut.v1"), optionCount: shortcutOptions.count) }
-    private let shortcutOptions: [(title: String, carbon: UInt32, cocoa: NSEvent.ModifierFlags)] = [
-        ("⇧⌥Space", UInt32(shiftKey | optionKey), [.shift, .option]),
-        ("⌃⇧Space", UInt32(controlKey | shiftKey), [.control, .shift])
+    private let shortcutOptions: [(title: String, carbon: UInt32)] = [
+        ("⇧⌥Space", UInt32(shiftKey | optionKey)),
+        ("⌃⇧Space", UInt32(controlKey | shiftKey))
     ]
 
     private func launchUtilityIfRequested() -> Bool {
@@ -60,15 +59,14 @@ import Carbon
         applicationLibrary = library
         controller = LauncherWindowController(library: library)
         setupMenu()
-        if ReviewSession.interactive {
-            openManagement(); return
-        }
         if !ReviewSession.isolated { registerShortcut() }
-        if CommandLine.arguments.contains("--manage") { openManagement() }
-        else if !CommandLine.arguments.contains("--start-hidden") {
-            controller?.show(capturing: CommandLine.arguments.contains("--verify-ui") ? nil : externalTarget())
+        let args = CommandLine.arguments
+        if args.contains("--manage") || !args.contains("--start-hidden") {
+            openManagement()
+        } else {
+            DiagnosticLog.shared.write(.managementWindowState, fields: .init(stage: "start-hidden"))
         }
-        if CommandLine.arguments.contains("--verify-ui") { runVerification() }
+        if args.contains("--verify-ui") && !ReviewSession.interactive { runVerification() }
     }
     @objc private func applicationActivated(_ notification: Notification) {
         guard let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
@@ -89,8 +87,12 @@ import Carbon
     @objc private func quit() { NSApp.terminate(nil) }
     @objc func openManagement() {
         guard let controller else { return }
-        if controller.isPresented { controller.hide() }
+        if controller.isPresented { controller.hide(animated: false) }
         if management == nil { management = ManagementWindowController(library: controller.launcher.library) }
+        let window = management?.window
+        let minimized = window?.isMiniaturized == true
+        DiagnosticLog.shared.write(.managementOpened, fields: .init(stage: minimized ? "restore" : "show"))
+        if minimized { window?.deminiaturize(nil) }
         management?.show()
     }
     @objc private func openStatistics() { openManagement(); management?.showStatistics() }
@@ -178,11 +180,10 @@ import Carbon
         status?.button?.image = menuIcon
         status?.button?.setAccessibilityLabel("Prompt Injector")
         status?.button?.toolTip = "Prompt Injector"
+        status?.button?.target = self
+        status?.button?.action = #selector(statusItemClicked(_:))
+        status?.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
         let menu = NSMenu()
-        let open = NSMenuItem(title: "显示 / 隐藏 Prompt Injector", action: #selector(toggle), keyEquivalent: " ")
-        open.keyEquivalentModifierMask = shortcutOptions[min(selectedShortcut, shortcutOptions.count - 1)].cocoa
-        open.target = self; menu.addItem(open)
-        openItem = open
         let manage = NSMenuItem(title: "管理内容…", action: #selector(openManagement), keyEquivalent: ",")
         manage.target = self; menu.addItem(manage)
         let statistics = NSMenuItem(title: "使用统计", action: #selector(openStatistics), keyEquivalent: "")
@@ -204,14 +205,17 @@ import Carbon
         let quit = NSMenuItem(title: "退出", action: #selector(quit), keyEquivalent: "q")
         quit.target = self; menu.addItem(quit)
         if ReviewSession.isolated {
-            // Local to the foreground review app; never compete with the installed global shortcut.
-            open.keyEquivalent = "l"
-            open.keyEquivalentModifierMask = [.command, .shift]
             for item in [openAI, shortcutsItem, permission] { menu.removeItem(item) }
         }
-        status?.menu = menu
-        let main = NSMenu()
-        let appItem = NSMenuItem(); appItem.submenu = menu.copy() as? NSMenu
+        let main: NSMenu
+        if ReviewSession.isolated {
+            let reviewMenu = ReviewMainMenu()
+            reviewMenu.toggleLauncher = { [weak self] in self?.toggle() }
+            main = reviewMenu
+        } else {
+            main = NSMenu()
+        }
+        let appItem = NSMenuItem(); appItem.submenu = menu
         main.addItem(appItem)
         let edit = NSMenu(title: "编辑")
         edit.addItem(withTitle: "撤销", action: Selector(("undo:")), keyEquivalent: "z")
@@ -229,6 +233,17 @@ import Carbon
         let windowItem = NSMenuItem(); windowItem.submenu = windows; main.addItem(windowItem)
         NSApp.mainMenu = main
     }
+    @objc private func statusItemClicked(_ button: NSStatusBarButton) {
+        let event = NSApp.currentEvent
+        if event?.type == .rightMouseUp || event?.modifierFlags.contains(.control) == true {
+            let menu = NSApp.mainMenu?.items.first?.submenu?.copy() as? NSMenu
+            let point = NSPoint(x: button.bounds.minX, y: button.isFlipped ? button.bounds.maxY : button.bounds.minY)
+            menu?.popUp(positioning: nil, at: point, in: button)
+            return
+        }
+        openManagement()
+    }
+
     private func registerShortcut() {
         var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
         let pointer = Unmanaged.passUnretained(self).toOpaque()
@@ -240,7 +255,7 @@ import Carbon
         }, 1, &spec, pointer, &hotKeyHandler)
         guard handlerStatus == noErr else {
             DiagnosticLog.shared.write(.shortcutFailed, level: .error, fields: .init(stage: "handler", systemCode: Int(handlerStatus)))
-            controller?.launcher.showFeedback("快捷键不可用，可从菜单栏打开。", error: true, persist: true)
+            status?.button?.toolTip = "快捷键不可用"
             return
         }
         installShortcut(min(selectedShortcut, shortcutOptions.count - 1))
@@ -257,19 +272,21 @@ import Carbon
             hotKey = candidate
             UserDefaults.standard.set(index, forKey: "launcher.shortcut.v1")
             shortcutItems.forEach { $0.state = $0.tag == index ? .on : .off }
-            openItem?.keyEquivalentModifierMask = shortcutOptions[index].cocoa
+            status?.button?.toolTip = "Prompt Injector"
         }
         if result != noErr {
             DiagnosticLog.shared.write(.shortcutFailed, level: .error, fields: .init(stage: "registration", systemCode: Int(result), shortcutIndex: index))
-            controller?.launcher.showFeedback("快捷键被占用，可从菜单栏打开。", error: true, persist: true)
+            status?.button?.toolTip = "快捷键被占用"
         }
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        guard !flag else { return true }
-        if management != nil { openManagement() }
-        else { controller?.show(capturing: externalTarget()) }
-        return true
+        // A visible launcher also counts as a window here. Only defer to AppKit
+        // when the actual management window is already on screen.
+        if flag, let window = management?.window, window.isVisible, !window.isMiniaturized,
+           controller?.isPresented != true { return true }
+        openManagement()
+        return false
     }
     func applicationWillTerminate(_ notification: Notification) {
         if ReviewSession.isolated { ReviewSession.clipboard.releaseGlobally() }

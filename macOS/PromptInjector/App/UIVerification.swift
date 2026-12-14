@@ -41,6 +41,28 @@ extension AppDelegate {
                 do { try p.run(); p.waitUntilExit(); check("capture/" + name, p.terminationStatus == 0) }
                 catch { check("capture/" + name, false) }
             }
+            check("launch/management-only", management?.window?.isVisible == true &&
+                  !controller.isPresented && !window.isVisible)
+            let appMenu = NSApp.mainMenu?.items.first?.submenu
+            check("launch/no-clickable-launcher", appMenu?.items.contains {
+                !$0.isHidden && $0.action == #selector(AppDelegate.toggle)
+            } == false)
+            // Exercise the same startup route as a normal launch before testing the panel.
+            let originalManager = management
+            management?.window?.orderOut(nil)
+            status?.button?.performClick(nil)
+            check("launch/status-click-opens-management", management === originalManager &&
+                  management?.window?.isVisible == true && !controller.isPresented)
+            management?.window?.orderOut(nil)
+            let shortcut = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.command, .shift],
+                                              timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: 0,
+                                              context: nil, characters: "L", charactersIgnoringModifiers: "L",
+                                              isARepeat: false, keyCode: 37)!
+            let handled = NSApp.mainMenu?.performKeyEquivalent(with: shortcut) == true
+            check("launch/shortcut-presents", handled && controller.isPresented && window.isVisible)
+            let hidden = NSApp.mainMenu?.performKeyEquivalent(with: shortcut) == true
+            check("launch/shortcut-hides", hidden && !controller.isPresented)
+            toggle()
             let original = window.frame
             let v = controller.launcher
             v.targetName = "Codex"

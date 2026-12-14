@@ -30,15 +30,15 @@ bash scripts/build-app.sh
 open "build/Prompt Injector.app"
 ```
 
-1. Choose a category and preview one of the seven built-in prompts. You can browse and copy without Accessibility access.
-2. Hide the launcher with **Shift + Option + Space**. Click in the main Codex input field, then press the shortcut again.
-3. Open the prompt you want and press **Command + Return**. Review the text in Codex before sending it.
+1. The app opens your library. Preview any of the seven built-in prompts. Browsing and copying work without Accessibility access.
+2. Click in the main Codex input field. Press **Shift + Option + Space** to bring up the floating launcher.
+3. Choose a category, open a prompt, and press **Command + Return**. Review the text in Codex before sending it.
 
 To insert text, enable the app in **System Settings → Privacy & Security → Accessibility**. If the target field changes, use **Copy** or focus the field and reopen the launcher.
 
 ## Build your library
 
-Open **Manage Content** from the menu bar to search by title or summary. Click **+** to add an entry. Each entry keeps the original text, source, explanation, and prompt separate.
+Click the Dock or menu bar icon to open the management window. Search by title or summary. Click **+** to add an entry. Each entry keeps the original text, source, explanation, and prompt separate.
 
 **Write a prompt yourself.** Choose manual entry, fill in both the original note and the prompt, then review the title and category. Confirm and save. Try this prompt on a failing test.
 
@@ -58,11 +58,11 @@ Open **Manage Content** from the menu bar to search by title or summary. Click *
 | Command + Return | Insert the full prompt from the detail view |
 | Command + , | Open the management window when Prompt Injector is active |
 
-If another app uses the default shortcut, switch to **Control + Shift + Space** from the menu bar. The launcher remembers your selection and reading position.
+Only the shortcut opens the launcher. Right-click or Control-click the menu bar icon to access the app menu and switch to **Control + Shift + Space** if the default shortcut is taken. The launcher remembers your selection and reading position.
 
 ## Weekly Picks
 
-**Weekly Picks runs on demand.** Open **Manage Content → Weekly Picks** to check the previous Monday through Sunday in your local time zone. There is no background schedule. A successful key import from the menu bar also opens this page.
+**Weekly Picks runs on demand.** Select **Weekly Picks** in the management sidebar to check the previous Monday through Sunday in your local time zone. There is no background schedule. A successful key import from the menu bar also opens this page.
 
 The app reads the OpenAI and Claude feeds on V2EX and uses OpenAI web search for public posts on Reddit and X. Each issue contains up to three techniques, with a concrete step to try and a link to the original post. Follow a link and add the post through **+** if you want it in your library.
 
@@ -91,10 +91,9 @@ The app uses Swift, AppKit, Swift Package Manager, and SQLite. Tests also requir
 ```sh
 python3 scripts/test-suite.py --tier fast
 python3 scripts/test-suite.py --tier merge
-python3 scripts/test-suite.py
 ```
 
-The full suite needs an unlocked desktop and screen capture access. Test reports are written to `artifacts/tests/`.
+Run the full suite (`python3 scripts/test-suite.py`) in a dedicated macOS desktop session with screen capture access. It focuses windows and switches Spaces during full-screen tests. Test reports are written to `artifacts/tests/`.
 
 <details>
 <summary>Try an isolated review build</summary>

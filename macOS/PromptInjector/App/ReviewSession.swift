@@ -58,3 +58,18 @@ extension ExperienceFixtureService: PromptGenerating {
         isolated ? ReviewTextView(frame: .zero) : NSTextView()
     }
 }
+
+/// Only the foreground review app handles this key. No global registration or menu command.
+@MainActor final class ReviewMainMenu: NSMenu {
+    var toggleLauncher: (() -> Void)?
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        let modifiers = event.modifierFlags.intersection([.command, .shift, .control, .option])
+        guard event.type == .keyDown, modifiers == [.command, .shift],
+              event.charactersIgnoringModifiers?.lowercased() == "l" else {
+            return super.performKeyEquivalent(with: event)
+        }
+        if !event.isARepeat { toggleLauncher?() }
+        return true
+    }
+}
