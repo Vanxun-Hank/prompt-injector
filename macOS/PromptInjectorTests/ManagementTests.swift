@@ -19,6 +19,42 @@ final class ManagementTests: XCTestCase {
         var db: OpaquePointer?; XCTAssertEqual(sqlite3_open(url.path, &db), SQLITE_OK); defer { sqlite3_close(db) }
         XCTAssertEqual(sqlite3_exec(db, command, nil, nil, nil), SQLITE_OK)
     }
+
+    func testWarmSearchMatchesSQLiteAndTracksOtherWriters() throws {
+        let local = repo(), other = repo()
+        let a = entry(id: "aa", title: "É cafe\u{301} 100%_ AbC\0甲😀")
+        try local.save(a, replacing: nil)
+        let cold = repo()
+        _ = try local.managedSummaries(category: nil, query: "")
+        for term in ["é", "É", "café", "cafe\u{301}", "100%_", "abc", "\0甲", "😀", "有_符号", "完整原文", "作者 / 来源", "😀有"] {
+            for category: String? in [nil, "", "coding", "review"] {
+                XCTAssertEqual(try local.managedSummaries(category: category, query: term),
+                               try cold.managedSummaries(category: category, query: term), term)
+            }
+        }
+        let before = try local.summaries(in: "coding")
+        XCTAssertTrue(before.contains { $0.id == a.id })
+        let b = entry(id: a.id, category: "review", title: "第二版本")
+        try other.save(b, replacing: a)
+        XCTAssertFalse(try local.summaries(in: "coding").contains { $0.id == a.id })
+        XCTAssertEqual(try local.managedSummaries(category: "review", query: "第二版本").map(\.summary.id), [a.id])
+        _ = try local.managedSummaries(category: nil, query: "")
+        _ = try local.summaries(in: "review")
+        try local.save(a, replacing: b)
+        XCTAssertTrue(try local.managedSummaries(category: nil, query: "第二版本").isEmpty)
+        XCTAssertFalse(try local.summaries(in: "review").contains { $0.id == a.id })
+
+        let snapshot = try local.managedSummaries(category: nil, query: "")
+        XCTAssertNil(SummarySnapshot(snapshot, budget: 1))
+        XCTAssertEqual(SummarySnapshot([])?.matching(category: nil, query: "abc"), [])
+        XCTAssertEqual(try local.managedSummaries(category: "coding", query: ""),
+                       try cold.managedSummaries(category: "coding", query: ""))
+        _ = try local.summaries(in: "coding")
+        try other.deleteEntry(a)
+        XCTAssertFalse(try local.managedSummaries(category: nil, query: "").contains { $0.summary.id == a.id })
+        XCTAssertFalse(try local.summaries(in: "coding").contains { $0.id == a.id })
+    }
+
     func testCreateRetryReopenAndJSONRoundTripKeepEveryFieldAndStableID() throws {
         let value = entry(), repository = repo()
         try repository.save(value, replacing: nil); try repository.save(value, replacing: nil)
@@ -65,6 +101,15 @@ final class ManagementTests: XCTestCase {
         try repository.save(entry(id: "experiment-result"), replacing: nil)
         XCTAssertEqual(try repository.editorDraft()?.entry, draft)
     }
+    func testCategoryIDAndSearchIntersectionNeverMixesRequirementsIntoCoding() throws {
+        let r = repo()
+        try r.save(entry(id: "coding-one", category: "coding", title: "实际运行测试"), replacing: nil)
+        try r.save(entry(id: "requirements-one", category: "requirements", title: "先说明改动与测试"), replacing: nil)
+        XCTAssertEqual(try r.managedSummaries(category: "coding", query: "测试").map { $0.summary.id }, ["coding-one"])
+        XCTAssertEqual(try r.managedSummaries(category: "requirements", query: "测试").map { $0.summary.id }, ["requirements-one"])
+        XCTAssertTrue(try r.managedSummaries(category: "coding", query: "先说明改动").isEmpty)
+        XCTAssertEqual(try r.categories().first { $0.id == "coding" }?.entryCount, try r.managedSummaries(category: "coding", query: "").count)
+    }
     func testSearchIsLiteralScopedAndDoesNotSearchBody() throws {
         let repository = repo(); try repository.save(entry(), replacing: nil)
         XCTAssertEqual(try repository.managedSummaries(category: "coding", query: "%_").count, 1)
@@ -76,12 +121,69 @@ final class ManagementTests: XCTestCase {
         let repository = repo(), value = entry(), now = Date()
         try repository.recordUsage(value, kind: .copy, date: now.addingTimeInterval(-86400))
         try repository.recordUsage(value, kind: .insert, date: now)
-        let records = try repo().usage(since: nil), summary = UsageSummary(records: records)
+        let summary = try repo().usage(since: nil)
         XCTAssertEqual(summary.total, 2); XCTAssertEqual(summary.copies, 1); XCTAssertEqual(summary.insertions, 1)
         XCTAssertEqual(summary.promptCount, 1); XCTAssertEqual(summary.categoryCounts["coding"], 2)
         XCTAssertEqual(summary.ranks.first?.total, 2)
-        XCTAssertEqual(try repository.usage(since: now.addingTimeInterval(-10)).count, 1)
+        XCTAssertEqual(try repository.usage(since: now.addingTimeInterval(-10)).total, 1)
     }
+    func testCachedUsageMatchesFullReadAsBucketsMoveAndOtherConnectionsCommit() throws {
+        let repository = repo(), other = repo(), start = Date(timeIntervalSince1970: 1_750_000_000)
+        let custom = try repository.saveDraft(EditorDraft(entry: entry(id: "a"), original: nil, newCategoryName: "自订分类"))
+        let second = entry(id: "b", category: "review")
+        func check(_ seconds: Double, since: Date?, category: String? = nil) throws {
+            let end = start.addingTimeInterval(seconds)
+            let cached = try repository.usage(since: since, category: category, end: end)
+            let fresh = try repo().usage(since: since, category: category, end: end)
+            XCTAssertEqual(cached.start, fresh.start)
+            XCTAssertEqual(cached.end, fresh.end)
+            XCTAssertEqual(cached.categories, fresh.categories)
+            XCTAssertEqual(cached.total, fresh.total)
+            XCTAssertEqual(cached.copies, fresh.copies)
+            XCTAssertEqual(cached.categoryCounts, fresh.categoryCounts)
+            XCTAssertEqual(cached.series, fresh.series)
+            XCTAssertEqual(cached.ranks, fresh.ranks)
+        }
+        try check(100, since: nil)
+        try repository.recordUsage(custom, kind: .copy, date: start.addingTimeInterval(55))
+        try check(100, since: start)
+        try check(101, since: start)
+        try check(120, since: start)
+        let moved = try repository.usage(since: start, end: start.addingTimeInterval(120))
+        XCTAssertEqual(moved.series.last, [1, 0])
+        try repository.recordUsage(second, kind: .insert, date: start.addingTimeInterval(125))
+        try check(126, since: start)
+        try other.recordUsage(custom, kind: .insert, date: start.addingTimeInterval(80))
+        try check(127, since: start)
+        try repository.recordUsage(entry(id: "b", title: "同一时刻"), kind: .copy, date: start.addingTimeInterval(125))
+        try check(128, since: start)
+        try check(90, since: start)
+        try check(90, since: start, category: "review")
+        try repository.recordUsage(custom, kind: .insert, date: start.addingTimeInterval(130))
+        try check(91, since: start, category: "review")
+        try repository.recordUsage(second, kind: .copy, date: start.addingTimeInterval(131))
+        try repository.recordUsage(second, kind: .insert, date: start.addingTimeInterval(132))
+        try check(92, since: start, category: "review")
+        try check(3 * 86400, since: nil)
+        try check(4 * 86400, since: nil)
+    }
+
+    @MainActor func testLeavingStatisticsDefersUsageRefreshUntilTheNextVisit() async throws {
+        let library = PromptLibrary(repository: repo()), manager = ManagementWindowController(library: library)
+        func drain() async { await withCheckedContinuation { c in library.flush { c.resume() } } }
+        manager.showStatistics()
+        await drain()
+        manager.showLibrary(category: nil)
+        try await withCheckedThrowingContinuation { c in
+            library.recordUsage(entry(), kind: .copy) { c.resume(with: $0) }
+        }
+        await drain()
+        XCTAssertEqual(manager.root.dashboard?.currentSummary.total, 0)
+        manager.showStatistics()
+        await drain()
+        XCTAssertEqual(manager.root.dashboard?.currentSummary.total, 1)
+    }
+
     func testAuxiliaryStateKeepsContentSchemaV1AndReadOnlyRollbackQueries() throws {
         let repository = repo(), value = entry()
         try repository.save(value, replacing: nil); try repository.recordUsage(value, kind: .copy, date: Date())
@@ -98,7 +200,7 @@ final class ManagementTests: XCTestCase {
         let flushed = expectation(description: "pending usage committed")
         library.recordUsage(value, kind: .copy)
         library.flush {
-            XCTAssertEqual(try? repository.usage(since: nil).count, 1)
+            XCTAssertEqual(try? repository.usage(since: nil).total, 1)
             flushed.fulfill()
         }
         await fulfillment(of: [flushed], timeout: 2)
@@ -118,7 +220,7 @@ final class ManagementTests: XCTestCase {
     }
     func testMainActorTerminationExitsAfterPendingUsageIsCommitted() async throws {
         let process = Process()
-        process.executableURL = Bundle.module.bundleURL.deletingLastPathComponent().appendingPathComponent("PromptInjector")
+        process.executableURL = Bundle(for: Self.self).bundleURL.deletingLastPathComponent().appendingPathComponent("PromptInjector")
         process.arguments = ["--verify-termination", url.path]
         try process.run()
         for _ in 0..<150 {
@@ -127,6 +229,6 @@ final class ManagementTests: XCTestCase {
         }
         if process.isRunning { process.terminate(); XCTFail("Termination deadlocked before draining main-queue completion"); return }
         XCTAssertEqual(process.terminationStatus, 0)
-        XCTAssertEqual(try repo().usage(since: nil).count, 1)
+        XCTAssertEqual(try repo().usage(since: nil).total, 1)
     }
 }

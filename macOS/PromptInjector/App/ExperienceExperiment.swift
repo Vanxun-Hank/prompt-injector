@@ -38,7 +38,7 @@ extension AppDelegate {
                       input.allSatisfy({ UUID(uuidString: $0.id) != nil }) else { throw LibraryFailure.invalidFields }
                 try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
                 let library = PromptLibrary(), staging = PromptLibrary(repository: SQLitePromptRepository(url: directory.appendingPathComponent("drafts.sqlite3")))
-                let client = DeepSeekClient(), encoder = JSONEncoder()
+                let client = OpenAIExperienceClient(), encoder = JSONEncoder()
                 encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
                 let existing: [ManagedSummary] = try await withCheckedThrowingContinuation { continuation in
                     library.manage(category: nil, query: "") { continuation.resume(with: $0) }
@@ -81,7 +81,7 @@ extension AppDelegate {
                         results.append(["number": number, "id": item.id, "status": "failed", "systemCode": (error as NSError).code])
                         print("Failed \(number)/\(input.count)"); fflush(stdout)
                     }
-                    let report: [String: Any] = ["model": DeepSeekClient.model, "realAPI": true, "results": results, "buildID": BuildIdentity.current.buildID]
+                    let report: [String: Any] = ["model": OpenAIExperienceClient.model, "realAPI": true, "results": results, "buildID": BuildIdentity.current.buildID]
                     try JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys]).write(to: directory.appendingPathComponent("report.json"), options: .atomic)
                 }
                 await withCheckedContinuation { continuation in library.flush { continuation.resume() } }

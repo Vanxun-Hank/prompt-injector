@@ -33,6 +33,25 @@ final class SQLiteRepositoryTests: XCTestCase {
         XCTAssertEqual(Set(summaries.map(\.id)), Set(seeds.map(\.id)))
         XCTAssertEqual(summaries.count, seeds.count)
     }
+    func testWeeklyCategoryCatalogIncludesCustomCategoriesWithoutScanningPrompts() async throws {
+        let writer = repository()
+        _ = try writer.categories()
+        let item = try XCTUnwrap(PromptSeed.entries().first)
+        let added = PromptEntry(id: UUID().uuidString, categoryID: item.categoryID, title: item.title, summary: "",
+                                originalExperience: "", source: "", explanation: "", prompt: item.prompt)
+        let saved = try writer.saveDraft(EditorDraft(entry: added, original: nil, newCategoryName: "用户分类"))
+        let reader = repository()
+        reader.didOpen = { db in
+            sqlite3_set_authorizer(db, { _, action, table, _, _, _ in
+                if action == SQLITE_READ, let table, String(cString: table) == "prompts" { return SQLITE_DENY }
+                return SQLITE_OK
+            }, nil)
+        }
+        let catalog = try await PromptLibrary(repository: reader).weeklyCategories()
+        XCTAssertEqual(catalog.map(\.id), PromptCategory.initial.map(\.id) + [saved.categoryID])
+        XCTAssertEqual(catalog.last?.name, "用户分类")
+    }
+
     func testCategoryAndListNeverReadBodyColumns() throws {
         let repo = repository()
         repo.didOpen = { db in

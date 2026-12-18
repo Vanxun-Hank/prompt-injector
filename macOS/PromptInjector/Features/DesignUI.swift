@@ -16,10 +16,9 @@ enum DesignAssets {
     static func image(_ name: String, template: Bool = true) -> NSImage? {
         if cache[name] == nil {
             // AppKit's SVG renderer omits Figma blur filters; PNG exports preserve the authored glow.
-            let url = Bundle.main.url(forResource: name, withExtension: "png", subdirectory: "Design")
-                ?? Bundle.module.url(forResource: name, withExtension: "png", subdirectory: "Design")
-                ?? Bundle.main.url(forResource: name, withExtension: "svg", subdirectory: "Design")
-                ?? Bundle.module.url(forResource: name, withExtension: "svg", subdirectory: "Design")
+            let bundle = Bundle.main.url(forResource: "Design", withExtension: nil) == nil ? Bundle.module : Bundle.main
+            let url = bundle.url(forResource: name, withExtension: "png", subdirectory: "Design")
+                ?? bundle.url(forResource: name, withExtension: "svg", subdirectory: "Design")
             if let url, let image = NSImage(contentsOf: url) {
                 if url.pathExtension == "png", name == "Logo" || name.hasPrefix("Dot-") {
                     if let pixels = image.representations.first {
@@ -78,19 +77,76 @@ final class CategoryDot: FlippedView {
         addSubview(image)
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    /// The seven-point core and the glyph ink share a center, independent of the halo.
+    func place(beside label: NSTextField, x: CGFloat, gap: CGFloat, in line: NSRect) {
+        frame = NSRect(x: x, y: line.midY - 3.5, width: 7, height: 7)
+        let left = frame.maxX + gap
+        Theme.placeLine(label, in: NSRect(x: left, y: line.minY, width: max(0, line.maxX - left), height: line.height))
+    }
     override func layout() { super.layout(); image.frame = NSRect(x: -10, y: -10, width: 27, height: 27) }
 }
 
 final class ChoiceSegments: SurfaceView {
     var onSelect: ((Int) -> Void)?
-    var selectedIndex = 0 { didSet { update() } }
+    // Only the indicator moves. Text, hit targets and the accessibility tree stay in place.
+    private let indicator = PassiveView()
+    var reduceMotion: () -> Bool = { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
+    var selectedIndex = 0 {
+        didSet {
+            guard selectedIndex != oldValue else { return }
+            update()
+            positionIndicator(animated: true)
+        }
+    }
+    var indicatorX: CGFloat { indicator.layer?.presentation()?.frame.midX ?? indicator.frame.midX }
+    var sliding: Bool { indicator.layer?.animation(forKey: "segment-slide") != nil }
+
+    private func positionIndicator(animated: Bool) {
+        guard buttons.indices.contains(selectedIndex), let layer = indicator.layer else { return }
+        let target = buttons[selectedIndex].frame
+        guard target.width > 0, target.height > 0 else { return }
+        let start = indicatorX
+        let animate = animated && !reduceMotion() && window?.isVisible == true && !isHiddenOrHasHiddenAncestor &&
+            indicator.frame.size == target.size && abs(start - target.midX) > 0.25
+        if !animated && indicator.frame == target && !reduceMotion() { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        layer.removeAnimation(forKey: "segment-slide")
+        indicator.frame = target
+        if animate {
+            let slide = CABasicAnimation(keyPath: "position.x")
+            // AppKit-backed layers can use a (0,0) anchor. Convert the observed
+            // center to layer coordinates, including when reversing mid-flight.
+            let anchorOffset = target.width * (layer.anchorPoint.x - 0.5)
+            slide.fromValue = start + anchorOffset
+            slide.toValue = target.midX + anchorOffset
+            slide.duration = 0.20
+            slide.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 0.8, 0.32, 1)
+            layer.add(slide, forKey: "segment-slide")
+        }
+        CATransaction.commit()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window == nil { indicator.layer?.removeAnimation(forKey: "segment-slide") }
+    }
     private(set) var buttons: [ActionButton] = []
     init(_ labels: [String]) {
         super.init(color: Theme.band, radius: 10, border: nil)
+        indicator.wantsLayer = true
+        indicator.layer?.backgroundColor = Theme.hex(0x383838).cgColor
+        indicator.layer?.cornerRadius = 7
+        indicator.setAccessibilityElement(false)
+        addSubview(indicator)
         for (i, label) in labels.enumerated() {
             let button = ActionButton(title: label, symbol: nil, target: nil, action: nil)
+            button.segmentStyle = true
             button.font = .systemFont(ofSize: 12)
-            button.onPress = { [weak self] in self?.selectedIndex = i; self?.onSelect?(i) }
+            button.onPress = { [weak self] in
+                guard let self, self.selectedIndex != i else { return }
+                self.selectedIndex = i; self.onSelect?(i)
+            }
             addSubview(button); buttons.append(button)
         }
         update()
@@ -105,33 +161,26 @@ final class ChoiceSegments: SurfaceView {
     }
     override func layout() {
         super.layout()
-        let w = (bounds.width - 8 - CGFloat(max(0, buttons.count - 1)) * 4) / CGFloat(max(1, buttons.count))
+        let w = max(0, (bounds.width - 8 - CGFloat(max(0, buttons.count - 1)) * 4) / CGFloat(max(1, buttons.count)))
         for (i, button) in buttons.enumerated() {
-            button.frame = NSRect(x: 4 + CGFloat(i) * (w + 4), y: 4, width: w, height: bounds.height - 8)
+            button.frame = NSRect(x: 4 + CGFloat(i) * (w + 4), y: 4, width: w, height: max(0, bounds.height - 8))
             button.layer?.cornerRadius = 7
         }
+        positionIndicator(animated: false)
     }
 }
 
-final class TextDocument: FlippedView {
-    let text = NSTextView()
+@MainActor struct TextDocument {
+    let scroll = ReviewSession.isolated ? ReviewTextView.scrollableTextView() : NSTextView.scrollableTextView()
+    var text: NSTextView { scroll.documentView as! NSTextView }
+
     init() {
-        super.init(frame: .zero)
+        scroll.drawsBackground = false
+        scroll.hasVerticalScroller = true
+        scroll.scrollerStyle = .overlay
         text.isEditable = false; text.isSelectable = true; text.drawsBackground = false
         text.textContainerInset = .zero; text.textContainer?.lineFragmentPadding = 0
-        text.textContainer?.widthTracksTextView = true; text.focusRingType = .none
-        text.isHorizontallyResizable = false
-        addSubview(text)
-    }
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-    func set(_ value: NSAttributedString, width: CGFloat) { text.textStorage?.setAttributedString(value); arrange(width: width) }
-    func arrange(width: CGFloat) {
-        let width = max(40, width)
-        text.frame = NSRect(x: 0, y: 0, width: width, height: 20)
-        text.textContainer?.containerSize = NSSize(width: width, height: .greatestFiniteMagnitude)
-        if let container = text.textContainer { text.layoutManager?.ensureLayout(for: container) }
-        let h = ceil(text.layoutManager?.usedRect(for: text.textContainer!).height ?? 20) + 4
-        text.frame.size.height = h; setFrameSize(NSSize(width: width, height: h))
+        text.focusRingType = .none
     }
 }
 

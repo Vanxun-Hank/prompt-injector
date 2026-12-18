@@ -17,6 +17,7 @@ enum DiagnosticEvent: String, Codable, Sendable {
     case clipboardRestored = "clipboard.restored", clipboardKept = "clipboard.kept"
     case storageOpened = "storage.opened", storageMigrating = "storage.migrating", storageQuery = "storage.query", storageFailed = "storage.failed"
     case storageSaved = "storage.saved", draftSaved = "draft.saved", usageRecorded = "usage.recorded"
+    case experienceChanged = "experience.changed"
     case storageSaveStarted = "storage.save_started"
     case managementOpened = "management.opened", managementSave = "management.save"
     case libraryRefreshed = "library.refreshed", libraryLoadDiscarded = "library.load_discarded"
@@ -100,7 +101,7 @@ struct DiagnosticRecord: Codable {
 
 /// Bounded JSONL, serialized off the main thread. A lock also protects rotation across app instances.
 final class DiagnosticLog: @unchecked Sendable {
-    static let directory = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/Prompt Injector", isDirectory: true)
+    static let directory = ReviewSession.isolated ? ReviewSession.directory.appendingPathComponent("Logs") : FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/Prompt Injector", isDirectory: true)
     static let shared = DiagnosticLog(directory: directory)
     let directoryURL: URL
     let sessionID: UUID

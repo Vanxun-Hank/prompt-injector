@@ -1,5 +1,45 @@
 # Bug 与回归记录
 
+## 启动和重开入口 · 2026-12-14
+
+普通启动与管理窗口尚未创建时的重开曾共用浮窗入口。AppKit 的可见窗口标记也会计入浮窗，导致只显示浮窗时点击 Dock 不能恢复管理。依据新的入口约定，普通启动和菜单栏主点击复用管理窗口，Dock 重开时检查管理窗口本身和最小化状态。只有快捷键唤起浮窗。检查名称为 `launch/*`、`management/reopen-from-launcher`、`management/reopen-both-visible`、`management/reopen-minimized`，验证边界见[测试记录](testing.md#启动与图标入口--2026-12-14)。
+
+## 并发生成成功后出现额外失败 · 2026-12-12
+
+快速回归 `20261212T044319.630303Z` 的五条并发样例中，只向一条注入超时，最终有两条标记失败。对应 XCTest 进程的 `experience-organize` 操作先记录超时，随后在三个草稿提交之后记录 `experience-draft` 冲突。模型在主执行器上依次生成新快照，原来的异步仓储入口在入队前会切换执行器，较新的版本可能先写入。旧版本随后被 SQLite 版本保护拒绝。独立用例在 64 次并发保存中复现了 3 次冲突。
+
+草稿快照和提交到串行队列的步骤现在保持在同一主执行器中，数据库工作仍在后台执行。保留过期写入保护、并发上限、超时与取消语义。运行 `swift test --filter 'testConcurrentDraftsReachSQLiteInRevisionOrder|testOneFailedParallelRequestKeepsOtherResultsByID'`。修复后连续五轮均通过，共 320 次并发草稿保存。此处只用隔离数据库和可控响应。
+
+## 分类光点、列表选中与复制反馈 · 2026-12-12
+
+- 内容库摘要卡用固定文本框的中线摆放 6 pt 色点槽，实际亮芯为 7 pt，字形落在框的上半部。构建 `20261212T040052Z` 中 7 张卡片亮芯均低 5 pt。五个初始分类的像素用例在修复前全部失败。改为亮芯和文字共同使用实际字形中线，分类弹层和精选卡复用相同定位。回归入口为 `swift test --filter CategoryAlignmentTests`。
+- 原生表格可能先设置选中态、再安装列。读取箭头前先检查列数，防止空行访问导致 AppKit 异常。回归入口为 `InterfaceLayoutTests.testRowCanChangeSelectionBeforeColumnInstallation`。
+- 原浮窗用一个反馈区同时呈现复制成功与持续插入错误，导致权限入口消失。复制成功改为原位勾选和辅助功能公告。桌面检查覆盖 `copy/permission-retained` 与 `copy/checkmark-resets`，不代表真实授权或外部插入通过。
+- 滑块初版把字形区域的中心当作图层位置，导致原生图层锚点在左边时滑过目标。用实际锚点换算，连续点击从显示位置改向。检查 `segments/no-overshoot`、`segments/redirect` 和 `segments/reduced-motion`。
+
+## 管理窗口与全屏关闭 · 2026-11-18
+
+安装包 `20261105T165652Z` 的日志记录了进入全屏，此后到应用退出没有对应的退出全屏事件。隔离原生测试在旧窗口实现上复现了两处失败（`artifacts/tests/20261118T014736.936181Z/summary.json`）。
+
+- 旧版检查 `management/reopen-keeps-launcher`（2026-12-14 起由 `management/reopen-from-launcher` 取代）：Dock 重开回调忽略了已有可见窗口，直接唤起曾经创建过的管理窗口。改为已有可见窗口时保留系统行为。原生检查同时验证无可见窗口时仍可重开管理窗口，以及管理窗口使用独立的 AppKit Space 策略。
+- `management/native-fullscreen-close`：红叉保存草稿后直接隐藏全屏窗口，系统没有完成退出全屏。改为保存成功后请求退出全屏，在系统回调后隐藏窗口。重复点击共用一次关闭流程。验证退出通知、窗口隐藏及草稿落盘。
+- 新工具链的 SwiftPM 使用嵌套资源目录，XCTest 也可能把模块资源放在测试包内。打包兼容两种资源目录，正式 App 从自身资源取素材，退出回归按测试包位置定位可执行文件。
+
+在解锁的 Mac 上从仓库根目录运行 `python3 scripts/test-suite.py --tier desktop`。结果写入 `artifacts/tests/<UTC时间>/`。窗口诊断沿用 `management.window_state`，只记录关闭、退出全屏和保存失败等固定阶段。
+
+## 测试分层 · 2026-11-06
+
+从使用统计切回内容库时，原生验证曾在异步列表返回前打开详情。截图采集的等待掩盖了这个时序依赖。拆开截图后，失败报告 `artifacts/tests/20261106T144031.006948Z/summary.json` 记录了 `management/async-timeout`。验证改为等待指定条目出现在列表，再打开并核对同一 ID。原生两层均要求 `management/minimum-detail-loads` 证据。
+
+## 工作台连续处理 · v0.6.1
+
+| 问题 | 根因与修复 | 回归 |
+| --- | --- | --- |
+| 无法连续添加，新增会改写全部来源 | 识别入口限定空列表且整批共享 raw/source。独立保存待添加表单，新增批次用来源 ID 关联原文和链接，生成、作者原文、旧审核入口和正式保存都按条目解析来源。 | `WorkbenchContinuityTests`：两个来源、手改/确认/勾选保留、请求上下文、部分保存、重开及正式数据核对。 |
+| 不能丢弃识别草稿，迟到任务会访问旧索引 | 工作台无移除入口，生成循环捕获旧条目数组。新增按稳定 ID 移除，取消当前任务并续跑剩余 ID；每次异步返回重新按 ID 和代次确认，关闭前持久化。 | `WorkbenchContinuityTests`：20→17、不生成入库、运行中和排队中移除、迟到回包、关闭重开。 |
+| 全部保存后仍留下空双栏 | 完成态仅追加状态文案，未隐藏列表与面板。原生显示紧凑完成态并直达下一次录入。 | `ManagementV7Tests.testCompletionDoesNotLeaveAnEmptyListOrStaleEditor` 旧版失败1断言；原生 `workbench/compact-completion`、`continue-after-save`。 |
+| 切换录入使未选分类的手动草稿发生无意变化 | 编辑器的空分类 ID 与候选的 nil 未统一，读取未修改表单也会写回。共用 `GeneratedPrompt(draft:)` 规范化。 | `workbench/append-source-visible` 在初次完整原生检查中失败；修复后比较旧条目的全部字段。 |
+
 这些记录为后续开发保留根因和测试入口。系统实测与自动化测试分别列出；不把参数化测试或模拟目标当作真实跨应用验收。原始会话日志仅保存在开发机器的 `artifacts/`，不公开。
 
 | 编号 | 现象 / 根因 | 修复与边界 | 回归入口 |
@@ -84,3 +124,27 @@
 ## PI-026 · V6 仅粘贴 Prompt 后立即退出可能漏存
 
 复核发现 finish 仅检查 items/input；手动模式先填 Prompt、原文为空且未到 350 ms 自动保存时，退出不会排空该内容。修复 guard 同时检查 manualPrompt 与来源，全部批次保存后清空 manualPrompt。最小回归 ExperienceTests.testPromptOnlyManualDraftFlushesOnImmediateClose，覆盖立即结束并从新 repository 重开。旧输入与消息仍保留。
+
+## 管理 UI 修复 · v0.5.1 · 2026-11-04
+
+| 编号 | 根因与修复边界 | 回归证据 |
+| --- | --- | --- |
+| PI-027 | Figma category 使用手写示例数组，错误混入「先说明改动」；App 的 SQLite category_id＋搜索 AND 原本正确，但切换时旧 rows 未立即清空，会在新分类标题下暂留旧卡片。修正示例为编码3条；App 发查询前清空旧 rows/详情/计数，代次与页面拒绝迟到响应，不改 SQL。 | ManagementTests.testCategoryIDAndSearchIntersectionNeverMixesRequirementsIntoCoding 修复前已通过；ManagementFilteringTests.testChangingCategoryImmediatelyClearsOldRowsAndRejectsEarlierQueries 修复前真实失败，修复后通过。 |
+| PI-028 | 新确认流程初次接入后，审核集合仍按非空 Prompt 动态过滤，左列表旧索引与新集合错位。空 Prompt 保留候选集合，列表回调传稳定 ID，确认仍在字段旁拦截必填错误。 | ManagementInteractionTests.testClearingPromptKeepsReviewRowsAndStableSelectionUntilCorrection 修复前5断言失败；修复后可切B、返A保留空值，空值不可确认。独立 verdict仅对此项判 resolved。 |
+| PI-029 | Figma 部分保存页沿用原20条共享计数变量，列表已19条但底部仍0/20；菜单手动锚点误用整屏坐标，SWAP 删除确认继承角落位置。 | 剩余19／4／0各使用对应状态；菜单改相对触发器锚定，删除独立居中并按原详情 ID 取消。真实网页验证，证据 artifacts/management-v7-fixes/；这些是原型，不是 SQLite/API 验收。 |
+
+## V7 完整移植 · v0.6.0 · 2026-11-04
+
+| 编号 | 根因与修复边界 | 回归证据 |
+| --- | --- | --- |
+| PI-030 | 原位编辑初次接入时，根视图在详情容器缩放前使用旧 bounds 布局，最小窗口右侧超出屏幕。改由详情容器更新 frame 后再布局其编辑器及底部动作。 | 修复前 management-inline-minimum 截图真实裁切；新原生检查同时验证 editor.frame == preview.bounds、转换到 root 的字段与按钮边界，不再仅检查子视图自身 bounds。 |
+| PI-031 | 生成时手改触发 cancel，同步 onChange 先读到旧候选并替换当前编辑器。先赋最新候选及确认状态再取消，保留同一编辑器和焦点。 | ManagementV7Tests.testEditingDuringGenerationKeepsActiveEditorAndRejectsLateResponse：真实控制器＋可控制迟到结果，断言编辑器 identity、最新手贴和无新建议。 |
+| PI-032 | 隐藏的 GeneratedPromptEditor 为零尺寸，CGRect.insetBy 大于尺寸返回无穷原点，AppKit 报 NSLayoutConstraint 超限。LLDB 在 _NSLayoutConstraintNumberExceedsLimit 的实际栈定位到该空态标签布局。 | 用有限原点和非负宽高代替 inset；最新完整 Swift／原生日志不再报此警告，inline候选采用与隐藏布局回归通过。调试器的截图失败不作原生验收。 |
+
+## 每周精选版的浮窗与本地阅读 · 2026-12-01
+
+| 根因 | 修复和回归入口 |
+| --- | --- |
+| 深色实底盖住了浮窗的 behind-window 材质 | 普通模式使用 55% 不透明度的中性遮罩。「减少透明度」仍使用实底。`NavigationTests.testLauncherTintAllowsBackdropUntilTransparencyIsReduced` 在 `997ed46` 的普通和增强对比度模式下均先失败 |
+| 查看短 Prompt 也会排版隐藏的长原文。V7 长文预览在显示首屏前强制排完整篇 | 浮窗只排当前分段，管理阅读和工作台原文使用原生可滚动文本视图。`testDetailFormatsOnlyTheVisibleSegmentAndReloadsEdits` 在基线先失败。`testLongReadingDocumentCanScrollToEndAndReflowAtMinimumWidth` 检查长文末尾、全选和缩放 |
+| 网格搜索只丢弃迟到的 UI 结果，串行队列仍执行已经过期的查询 | 取消尚未开始的搜索，已经开始的查询继续受代次检查约束。`ManagementFilteringTests.testSupersededQueuedSearchesOnlyLoadTheFinalGrid` 核对查询日志与最后的网格内容 |

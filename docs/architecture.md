@@ -1,6 +1,20 @@
 # 架构与数据流
 
+## 只读数据与排版复用
+
+管理页首次请求全部内容时，仓储在原有串行队列上构建 `SummarySnapshot`。它保存已有卡片数据和标题、简述的 UTF-8 检索副本，估算预算为 8 MiB。检索沿用 SQLite 内建 lower 的 ASCII 大小写规则和 instr 的字面匹配语义。标题与简述之间使用不可能出现在 UTF-8 中的字节隔开，行边界独立记录。来源用于展示，永不参与匹配。只请求筛选结果时不会为建立快照而加载全库。
+
+浮窗保留最近一个分类的 `PromptSummary` 数组，估算预算为 4 MiB。它与管理页快照分开，不读取来源或正文。两个预算均按字段与索引估算，不能当作进程内存上限。超过预算继续执行原始 SQL。复用前以主库 `PRAGMA data_version` 检测其他连接提交，以 `sqlite3_total_changes64` 检测当前连接写入。任一变化同时淘汰两份快照。本连接写草稿或使用事件也可能使下次读取走 SQL。没有跨进程常驻索引，详情仍按分类与 ID 查询，UI 请求代次与插入前校验保持不变。
+
+`DetailDocument` 管理当前条目的分段可见性与滚动位置。每个 `ReadingSection` 首次显示才创建正文的 TextKit 排版对象，切走时在视图上挂回空容器，已计算的字形保留在当前条目的排版对象内。宽度改变后按新宽度测量，重新传入条目或切换紧凑字号时释放旧内容。仅在已经访问过的分段间复用，首次长文仍需排版。
+
 当前是 Swift Package Manager 可运行客户端，所有界面使用 AppKit。以下区分已有代码和后续阶段，不预建空服务。
+
+工作台快照按主执行器生成的修订顺序送入 `PromptLibrary`。在入队前不切换到其他执行器，实际编码、SQLite 事务和冲突检查均在原有后台队列进行。
+
+## 当前模型与取文
+
+经验工作台和单条编辑器使用 `OpenAIExperienceClient`，每周精选使用 `OpenAIWeeklyClient`。两者通过同一个 OpenAI Keychain 项访问 Responses API。来源页面单独进行匿名 HTTPS 读取。每个并发任务以条目 ID 和批次 operationID 关联候选，最多 3 条，按完成顺序将结果存入对应草稿。后文的 DeepSeek 接入记录属于迁移前版本。
 
 ## 当前目录
 
@@ -26,6 +40,7 @@ macOS/
 │   │   ├── DetailDocument.swift      # 单容器分段详情、原生文本选择
 │   │   ├── DesignUI.swift            # Figma 资源、面板、分段控件与文本
 │   │   ├── ManagementWindow.swift    # 管理导航、列表、预览与保存协调
+│   │   ├── ManagementGrid.swift      # 摘要卡片集合、按 ID 打开与滚动恢复
 │   │   ├── PromptEditor.swift        # 独立字段与本地草稿编辑
 │   │   ├── UsageDashboard.swift      # 真实本地计次、趋势与排行
 │   │   └── PageTransition.swift      # 内容视口方向性过渡与快照清理
@@ -57,9 +72,15 @@ macOS/
 
 UI 通过请求代次丢弃迟到结果，加载期间禁止插入旧详情，返回保留选择/滚动。失败显示简短反馈，下次唤起重试失败的读取。窗口动画和系统插入流程保留，视觉按最新 Figma 更新。SQLite 操作使用参数绑定、外键、版本门禁和超时，日志仅记录层级、行数、错误代码和耗时。首次种子数据保留稳定 ID 与原文字段。
 
-`ManagementWindowController` 复用同一 `PromptLibrary`，提供列表、预览、标题／简述查询及 `PromptEditorView`；长文本使用可撤销的原生 `NSTextView`。管理窗口为 titled/fullSizeContentView 原生窗口，保留红黄绿系统按钮，并通过 fullScreenPrimary 进入独立 Space。打开管理窗口时切换 regular 应用身份，显式设置自家 AppIcon；Dock 重开返回管理窗口。关闭通过 delegate 保存草稿后隐藏。创建／编辑在事务中验证必填和分类；重试使用原 UUID，编辑对比原快照拒绝过期覆盖。成功提交后发送通知，管理页与浮窗重新查询，按 ID 保留有效选择。
+`ManagementWindowController` 复用同一 `PromptLibrary`，提供列表、预览、标题／简述查询及 `PromptEditorView`。长文本使用可撤销的原生 `NSTextView`。管理窗口在自己的 Space 中显示，保留红黄绿按钮及独立全屏。打开管理窗口时切换 regular 应用身份并设置品牌图标。普通启动与菜单栏主点击调用 `openManagement()`。管理窗口已显示且浮窗收起时，Dock 重开沿用 AppKit 的 Space 行为。其他情况先收起浮窗，再复用、还原或创建管理窗口。`--start-hidden` 保留后台启动，`--manage` 明确要求显示管理。生产环境仅全局快捷键调用浮窗切换并捕获目标，隔离审查包只响应应用内 ⇧⌘L。关闭时先保存草稿。如果处于全屏，等系统完成退出后再隐藏。创建／编辑在事务中验证必填和分类，重试使用原 UUID，编辑对比原快照拒绝过期覆盖。成功提交后通知管理页与浮窗重新查询，按 ID 保留有效选择。
 
 伴随 `library-activity.sqlite3` 通过同一串行连接按需 ATTACH，保存编辑草稿和成功使用事件；主内容 schema 仍为 v1。自动草稿、切页、关闭及退出均保留未完成输入，失败不关闭表单。退出先取消当前终止请求，完成草稿和队列排空后再次终止，避免 terminateLater 的 MainActor 回调死锁。`UsageDashboard` 只聚合实际成功复制及完整回读确认插入的事件，内部粘贴不重复计次。
+
+V7 管理页默认使用 `NSCollectionView` 摘要网格，只读取标题、简述、分类及来源；点选稳定 ID 后才查正文。网格和阅读列表共享精确分类＋搜索查询与代次防护。原位 `PromptEditorView` 挂在同一详情容器，保存后保持有效筛选、选择与滚动。返回网格不再重新读取正文。窗口缩放先更新详情容器，再布局编辑器与其底部动作，避免最小尺寸使用上一帧宽度。
+
+`ExperienceView` 将现有 `ExperienceController` 的候选、建议及确认直接绑定到右侧嵌入编辑器。查看条目不创建候选，文字变化才更新；先写入最新候选再触发取消回调，防止同步回调重建旧编辑器并丢失焦点。Checkbox 仅控制生成子集，保存只接受 confirmed 集合。部分保存后列表、分母、当前 ID 和草稿共同来自剩余 session，全部保存显示完成状态。`manualEntry` 是可选 JSON 字段，旧草稿缺省沿用 manualPrompt 的旧判断；切换录入方式只改该标记，保留原文和已贴 Prompt。没有 SQLite schema 迁移或新网络接口。
+
+v0.6.1 将待添加表单放在可选 `addition`，现有条目继续使用原文上下文。新批次通过 `originID` 引用该篇文章的原文与来源，旧条目仍读取根 `raw/source`。按条目解析的同一来源用于生成、详情及保存；批量提交保存剩余条目与待录入表单，并清理无引用的来源。生成队列以稳定 ID 为单位：移除排队条目时跳过，移除当前条目时取消旧代次并续跑剩余 ID。清空草稿仍持久化修订号，避免退出后复活。无 SQLite schema 迁移。
 
 
 ## 插入路径与限制
@@ -86,6 +107,12 @@ Stage 2 当前开发版已接入独立管理窗口、事务新增／编辑、管
 
 Stage 3 改为客户端直连 DeepSeek：`PromptGenerating` / `DeepSeekClient` 用 URLSession 异步请求，Keychain 保存凭证，不设中转。点击整理先经 PromptLibrary 串行队列保存 EditorDraft，再读取当前分类并发请求。JSON 模式加本地字段、长度、分类互斥与 ID 校验；来源和原文不在返回结构中，不能被模型回写。网络响应、凭证、正文和来源都不记日志。
 
+每周精选只读取公开内容。客户端取 V2EX OpenAI／Claude 节点 Atom，按发布时刻限定上一完整周，以原帖 ID 去重。用独立的 OpenAI Keychain 项调用 Responses API，GPT-6.2 Sol 在同一请求中用 `web_search` 补充 Reddit／X，再按严格 JSON Schema 选择 0–3 条。搜索限域且每次最多六次工具调用。V2EX 引文逐字核对已取正文；公共搜索卡核对工具打开或引用的原帖链接和发布时间范围，X 另用帖子 ID 校验时间。Reddit 的时间及原文依赖工具读到的公开页面。
+
+周刊和统计用的分类目录只读取稳定 ID、名称和符号，按资料库顺序排列。内容库侧栏和浮窗分类列表单独读取条目数。
+
+每周精选刷新复用 PromptLibrary 的后台队列。伴随库 `weekly_digest` 原子认领每一期，成功发布完整一期或空期，失败继续显示上次存档。网络前置取材或缺凭证可在同一周再次进入后重试；认领后不自动重复模型请求。正式 Prompt、草稿和统计沿用原存储。删除新功能代码时旧版可忽略新增表，保留两库即可。
+
 EditorDraft 在原 JSON payload 增加可选 newCategoryName 与 candidate，旧草稿仍能解码。请求绑定 operationID、编辑器实例和快照；编辑、切页、取消、保存、关闭、退出使请求失效。只匹配当前请求的响应可存候选，采用候选是显式操作，原文和来源保持原样。原有手工编辑和候选一起存伴随库，退出继续排空队列。
 
 分类直接读 categories 表；PromptCategory.initial 只负责种子和隔离内存夹具。新增分类在条目保存事务内去重并分配 UUID，沿用 v1 表结构；同事务失败不会遗留分类。管理侧栏可滚动；编辑菜单、浮窗、历史使用校验、图表系列、图例和分布都使用数据库分类。分类显示按数据库顺序循环现有五色，侧栏、详情、编辑、浮窗及统计共享完整分类列表，复用五种柔光圆点；新增分类保持 folder 符号，无新资源或颜色字段。
@@ -106,6 +133,21 @@ Stage 4 才增加 PostgreSQL、版本、删除标记与同步游标。成功刷�
 
 ## v0.5 一键整理与独立 Prompt
 
-V6 替代上述 v0.4 聊天入口。ExperienceController 的选择、粘贴和审核均不调用模型；send 仅识别初始原文／链接，单条继续组织并审核，多条由 generateCurrent 明确生成。请求前落盘，使用最新分类；operationID、候选快照与取消状态防止迟到覆盖。旧消息／未发送输入仅保留为历史数据，新生成不传 discussion。
+V6 替代上述 v0.4 聊天入口。ExperienceController 的选择、粘贴和审核均不调用模型；v0.5.1 的 send 仅识别初始原文／链接，单／多条统一由 generateSelected 明确生成。请求前落盘，使用最新分类；operationID、候选快照与取消状态防止迟到覆盖。切换查看不取消另一条的生成。旧消息／未发送输入仅保留为历史数据，新生成不传 discussion。
 
 ExperienceSession 的可选 manualPrompt 保存未进入审核的手贴内容，兼容旧 JSON；进入审核后使用每条 candidate.prompt，退出排空包括原文为空的手贴草稿。生成 JSON 仍严格校验六字段与分类；保存时仅允许简述／解释为空，其他字段、长度、分类与事务校验继续执行。审核在 PromptEditorView 内左列表／右编辑，切换先 stashReview。
+
+## v0.5.1 管理交互修复
+
+分类＋搜索继续复用 SQLite 的 category_id 精确 AND 查询，不改 SQL。ManagementWindow 在新请求发出时清空旧卡片与详情，queryGeneration 和当前页面共同拒绝迟到结果；计数来自当前结果。
+
+CategoryPopover 复用于正式编辑器和候选编辑器，使用 transient NSPopover、原生表格键盘和字段旁新建表单。同名名称直接选已有 ID；新名称暂存 EditorDraft，正式提交时由 writeDraft 事务去重并创建，失败不留下孤立分类。详情删除采用紧凑 NSAlert，安全操作默认焦点。
+
+ExperienceItem 新增可选 confirmed 和 suggestion，仅扩展伴随库 JSON，不改 schema。selected 只控制批量生成；candidate 代表生成／手贴结果；confirmed 代表人工确认，任何候选修改使其失效。已有 Prompt 的新生成结果存 suggestion，明确采用且快照匹配才替换。旧 JSON 缺少 confirmed 时继续待确认。审核集合保留空 Prompt，列表按稳定 ID 切换，字段验证阻止空值确认。saveExperiences 只提交 confirmed，事务内归档并写 remaining；当前 ID 有效则保留，已保存条目移除，分母来自剩余数组。
+
+
+## 本地统计的读取与刷新
+
+统计读取在仓储队列的一次 SQLite 读事务内完成，按事件当时的分类和标题计算。传给 AppKit 的结果包含排名、分类计数和每类最多 30 个趋势值。仓储复用最近一次结果前核对时段、分类目录、伴随库的 `data_version` 及本连接的写入计数。时间向前移动时，各旧分桶的最早事件仍在原桶内才沿用趋势。
+
+如果只新增了一条成功记录，仓储可按 SQLite rowid 读取刚提交的事件并更新排行。多次写入、外部更新、乱序事件或分桶边界发生实质变化时重新统计。历史数据与缓存处于同一读快照。正式内容和伴随库均沿用原有格式。

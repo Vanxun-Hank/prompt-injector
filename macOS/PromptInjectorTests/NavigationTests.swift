@@ -58,6 +58,29 @@ final class NavigationTests: XCTestCase {
         }
     }
 
+    @MainActor func testLongReadingDocumentCanScrollToEndAndReflowAtMinimumWidth() throws {
+        let view = ManagementLibraryView(frame: NSRect(x: 0, y: 0, width: 1160, height: 816))
+        let window = NSWindow(contentRect: view.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.contentView = view
+        view.presentation = .detail
+        view.layoutSubtreeIfNeeded()
+        let prompt = String(repeating: "长文与换行\n", count: 1500) + "最后一行😀"
+        let entry = PromptEntry(id: "long", categoryID: "coding", title: "阅读", summary: "",
+                                originalExperience: "", source: "", explanation: "", prompt: prompt)
+        view.setEntry(entry)
+        let text = view.document.text
+        XCTAssertTrue(text.isSelectable)
+        XCTAssertFalse(text.isEditable)
+        text.scrollToEndOfDocument(nil)
+        XCTAssertGreaterThan(view.scroll.contentView.bounds.minY, 0)
+        text.selectAll(nil)
+        XCTAssertEqual(text.selectedRange().length, prompt.utf16.count)
+        view.frame.size.width = 820
+        view.layoutSubtreeIfNeeded()
+        XCTAssertEqual(text.frame.width, view.scroll.contentSize.width, accuracy: 1)
+        XCTAssertEqual(text.string, prompt)
+    }
+
     @MainActor func testManagementReadingLayersKeepVerbatimFieldsAndControlsVisible() {
         let entry = PromptEntry(id: "reading", categoryID: "coding", title: String(repeating: "长标题", count: 30), summary: String(repeating: "使用条件", count: 60), originalExperience: "作者原句\n保留空格 😀", source: "作者 https://example.com/original", explanation: "仅在原条件内适用。", prompt: "完整 Prompt\n\n不改换行😀")
         for size in [NSSize(width: 1160, height: 816), NSSize(width: 820, height: 576)] {
@@ -67,7 +90,7 @@ final class NavigationTests: XCTestCase {
             XCTAssertLessThanOrEqual(view.heading.frame.height, 64)
             XCTAssertGreaterThanOrEqual(view.segments.frame.minY, view.summary.frame.maxY + 24)
             XCTAssertLessThanOrEqual(view.scroll.frame.maxY + 24, view.copyButton.frame.minY)
-            XCTAssertLessThanOrEqual(view.document.frame.width, 640)
+            XCTAssertLessThanOrEqual(view.document.text.frame.width, 640)
             view.segments.buttons[1].performClick(nil)
             XCTAssertEqual(view.document.text.string, entry.source + "\n\n" + entry.originalExperience)
             let source = view.document.text.attributedString()
@@ -123,6 +146,84 @@ final class NavigationTests: XCTestCase {
             XCTAssertFalse(entry.source.isEmpty)
             XCTAssertFalse(entry.prompt.isEmpty)
         }
+    }
+
+    @MainActor func testLauncherTintAllowsBackdropUntilTransparencyIsReduced() throws {
+        let surface = MaterialSurface(frame: .zero)
+        for contrast in [false, true] {
+            surface.applyAccessibilityAppearance(reduceTransparency: true, increaseContrast: contrast)
+            XCTAssertTrue(surface.material.isHidden)
+            XCTAssertEqual(surface.tint.layer?.backgroundColor?.alpha, 1)
+            surface.applyAccessibilityAppearance(reduceTransparency: false, increaseContrast: contrast)
+            XCTAssertFalse(surface.material.isHidden)
+            XCTAssertEqual(surface.material.blendingMode, .behindWindow)
+            XCTAssertLessThan(try XCTUnwrap(surface.tint.layer?.backgroundColor?.alpha), 1)
+        }
+    }
+
+    @MainActor func testDetailFormatsOnlyTheVisibleSegmentAndReloadsEdits() {
+        func entry(_ experience: String) -> PromptEntry {
+            PromptEntry(id: "same", categoryID: "coding", title: "标题", summary: "", originalExperience: experience,
+                        source: "来源", explanation: "", prompt: "第一行\n\n最后一行\n")
+        }
+        let view = DetailDocument(frame: NSRect(x: 0, y: 0, width: 500, height: 400))
+        view.setEntry(entry("旧原文"))
+        XCTAssertEqual(view.activeTextView.string, entry("").prompt)
+        view.segments.buttons[1].performClick(nil)
+        XCTAssertEqual(view.activeTextView.string, "旧原文")
+        XCTAssertTrue(view.promptTextView.string.isEmpty)
+        view.setEntry(entry("更新原文"))
+        XCTAssertEqual(view.activeTextView.string, "更新原文")
+        let experience = view.activeTextView
+        view.segments.buttons[0].performClick(nil)
+        XCTAssertTrue(experience.string.isEmpty)
+        XCTAssertEqual(view.promptTextView.string, entry("").prompt)
+    }
+
+    @MainActor func testSegmentMeasurementTracksWidthTypographyAndEdits() throws {
+        let text = String(repeating: "一段要折行的正文，\(String(repeating: "宽", count: 30))。\n", count: 120)
+        func entry(_ prompt: String) -> PromptEntry {
+            .init(id: "same", categoryID: "coding", title: "标题", summary: "",
+                  originalExperience: "另一段", source: "", explanation: "", prompt: prompt)
+        }
+        let detail = DetailDocument(frame: NSRect(x: 0, y: 0, width: 560, height: 380))
+        detail.setEntry(entry(text))
+        let wide = detail.promptTextView.frame.height
+        let promptLayout = try XCTUnwrap(detail.promptTextView.layoutManager)
+        let scroll = detail.bodyScroll
+        scroll.restoreReadingPosition(215)
+        func toggle(_ i: Int) {
+            detail.segments.selectedIndex = i
+            detail.segments.onSelect?(i)
+        }
+        toggle(1)
+        XCTAssertEqual(detail.activeTextView.string, "另一段")
+        toggle(0)
+        XCTAssertTrue(detail.promptTextView.layoutManager === promptLayout)
+        XCTAssertTrue(detail.promptTextView.isSelectable)
+        XCTAssertFalse(detail.promptTextView.isEditable)
+        XCTAssertEqual(detail.promptTextView.frame.height, wide)
+        XCTAssertEqual(scroll.contentView.bounds.minY, 215, accuracy: 1)
+        toggle(1)
+        detail.arrange(width: 310, height: 240)
+        toggle(0)
+        XCTAssertGreaterThan(detail.promptTextView.frame.height, wide)
+        detail.compact = true
+        let reference = DetailDocument(frame: detail.frame)
+        reference.compact = true
+        reference.setEntry(entry(text))
+        XCTAssertEqual(detail.promptTextView.frame.height, reference.promptTextView.frame.height)
+        let view = detail.promptTextView
+        let layout = try XCTUnwrap(view.layoutManager)
+        let container = try XCTUnwrap(view.textContainer)
+        layout.ensureLayout(for: container)
+        XCTAssertEqual(view.frame.height, ceil(layout.usedRect(for: container).height) + 2, accuracy: 1)
+        toggle(1)
+        detail.setEntry(entry("已编辑"))
+        toggle(0)
+        XCTAssertEqual(view.string, "已编辑")
+        XCTAssertLessThan(view.frame.height, 40)
+        XCTAssertEqual(scroll.contentView.bounds.minY, 0)
     }
 
     @MainActor func testOnlyFencedCodeUsesMonospacedFont() {

@@ -34,21 +34,22 @@ extension SQLitePromptRepository: ExperienceRepository {
     }
     func saveExperiences(_ session: ExperienceSession) throws -> [PromptEntry] {
         try session.validate(); try attachActivity()
-        guard !session.selected.isEmpty else { throw LibraryFailure.invalidFields }
+        guard !session.confirmed.isEmpty else { throw LibraryFailure.invalidFields }
         try execute("BEGIN IMMEDIATE")
         do {
             guard try experienceDraft() == session else { throw LibraryFailure.conflict }
             var entries: [PromptEntry] = []
-            for item in session.selected {
+            for item in session.confirmed {
                 guard let candidate = item.candidate else { throw GenerationFailure.invalidOutput }
                 try candidate.validate(categories: categories(), requiringDescriptions: false)
-                entries.append(try writeDraft(item.entry(source: session.source)))
+                entries.append(try writeDraft(item.entry(source: session.origin(for: item).source)))
             }
             let payload = String(decoding: try JSONEncoder().encode(session), as: UTF8.self)
             try execute("INSERT INTO activity.experience_archives VALUES(?,?,?)", [session.id, String(session.revision), payload])
-            if session.remaining.items.isEmpty { try execute("DELETE FROM activity.experience_drafts WHERE slot='experience'") }
+            let remaining = session.remaining
+            if !remaining.hasDraft { try execute("DELETE FROM activity.experience_drafts WHERE slot='experience'") }
             else {
-                let rest = String(decoding: try JSONEncoder().encode(session.remaining), as: UTF8.self)
+                let rest = String(decoding: try JSONEncoder().encode(remaining), as: UTF8.self)
                 try execute("UPDATE activity.experience_drafts SET payload=? WHERE slot='experience'", [rest])
             }
             try execute("COMMIT")
@@ -76,6 +77,50 @@ extension SQLitePromptRepository: ExperienceRepository {
 }
 
 /// Confined to PromptLibrary's serial queue; tests may use it serially directly.
+extension SQLitePromptRepository: WeeklyDigestRepository {
+    func weeklyDigestState() throws -> WeeklyDigestState {
+        try attachWeeklyDigest()
+        return try rows("SELECT attempted, issue FROM activity.weekly_digest WHERE slot=1") { row in
+            let payload = self.text(row, 1)
+            let issue = payload.isEmpty ? nil : try JSONDecoder().decode(WeeklyIssue.self, from: Data(payload.utf8))
+            return WeeklyDigestState(issue: issue, attemptedPeriod: self.text(row, 0))
+        }.first ?? .init(issue: nil, attemptedPeriod: nil)
+    }
+
+    func claimWeeklyDigest(_ period: WeeklyPeriod) throws -> Bool {
+        try attachWeeklyDigest()
+        try execute("""
+            INSERT INTO activity.weekly_digest(slot, attempted) VALUES(1,?)
+            ON CONFLICT(slot) DO UPDATE SET attempted=excluded.attempted WHERE attempted<excluded.attempted
+            """, [period.id])
+        return sqlite3_changes(db) == 1
+    }
+
+    func publishWeeklyDigest(_ issue: WeeklyIssue) throws {
+        do {
+            guard issue.cards.count <= 3, Set(issue.cards.map(\.url)).count == issue.cards.count,
+                  issue.cards.allSatisfy({ issue.period.contains($0.published) }) else { throw WeeklyDigestFailure.invalidSelection }
+            try attachWeeklyDigest()
+            let payload = String(decoding: try JSONEncoder().encode(issue), as: UTF8.self)
+            try execute("UPDATE activity.weekly_digest SET issue=? WHERE slot=1 AND attempted=?", [payload, issue.period.id])
+            guard sqlite3_changes(db) == 1 else { throw WeeklyDigestFailure.staleIssue }
+            logger.write(.storageSaved, fields: .init(stage: "weekly-digest", rowCount: issue.cards.count))
+        } catch {
+            logger.write(.storageFailed, level: .warning, fields: .init(stage: "weekly-digest", systemCode: errorCode(error)))
+            throw error
+        }
+    }
+
+    private func attachWeeklyDigest() throws {
+        try attachActivity()
+        try execute("""
+            CREATE TABLE IF NOT EXISTS activity.weekly_digest(
+                slot INTEGER PRIMARY KEY CHECK(slot=1), attempted TEXT NOT NULL, issue TEXT
+            )
+            """)
+    }
+}
+
 final class SQLitePromptRepository: ManagedPromptRepository {
     static var defaultURL: URL {
         FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Prompt Injector/library.sqlite3")
@@ -85,6 +130,35 @@ final class SQLitePromptRepository: ManagedPromptRepository {
     private let logger: DiagnosticLog
     private var db: OpaquePointer?
     private var activityAttached = false
+    private struct CachedUsage {
+        let since: Date?, category: String?, version: Int64
+        var changes: Int64, summary: UsageSummary
+        var pendingRowID: Int64?
+    }
+    private var lastUsage: CachedUsage?
+
+    private struct ReadVersion: Equatable {
+        let external: Int64
+        let local: Int64
+    }
+    private var readVersion: ReadVersion?
+    private var managementSnapshot: SummarySnapshot?
+    private var lastList: (category: String, values: [PromptSummary])?
+    private let listBudget = 4 * 1024 * 1024
+
+    // Check both other connections' commits and writes on this connection.
+    // Sample before reading: a racing commit then forces another miss, never a stale hit.
+    private func validateSnapshots() throws {
+        guard let version = try rows("PRAGMA main.data_version", decode: { sqlite3_column_int64($0, 0) }).first else {
+            throw SQLiteFailure(code: SQLITE_ERROR)
+        }
+        let current = ReadVersion(external: version, local: sqlite3_total_changes64(db))
+        if current != readVersion {
+            managementSnapshot = nil
+            lastList = nil
+            readVersion = current
+        }
+    }
     // Test seam for SQLite's column authorizer, installed after migration and before any page query.
     var didOpen: ((OpaquePointer) -> Void)?
     init(url: URL, logger: DiagnosticLog = .shared, seed: @escaping () throws -> [PromptEntry] = PromptSeed.entries) {
@@ -151,11 +225,28 @@ final class SQLitePromptRepository: ManagedPromptRepository {
             try rows("SELECT c.id, c.name, c.symbol, (SELECT count(*) FROM prompts p WHERE p.category_id=c.id) FROM categories c ORDER BY c.sort_order, c.id") { .init(id: self.text($0, 0), name: self.text($0, 1), symbol: self.text($0, 2), entryCount: Int(sqlite3_column_int($0, 3))) }
         }
     }
+    func categoryCatalog() throws -> [PromptCategory] {
+        try query("category-catalog") {
+            try rows("SELECT id,name,symbol FROM categories ORDER BY sort_order,id") {
+                PromptCategory(id: self.text($0, 0), name: self.text($0, 1), symbol: self.text($0, 2))
+            }
+        }
+    }
     func summaries(in category: String) throws -> [PromptSummary] {
         try query("list") {
-            try rows("SELECT id, category_id, title, summary FROM prompts WHERE category_id = ? ORDER BY sort_order, id", [category]) {
+            try validateSnapshots()
+            if let lastList, lastList.category.utf8.elementsEqual(category.utf8) { return lastList.values }
+            let values: [PromptSummary] = try rows("SELECT id, category_id, title, summary FROM prompts WHERE category_id = ? ORDER BY sort_order, id", [category]) {
                 .init(id: self.text($0, 0), categoryID: self.text($0, 1), title: self.text($0, 2), summary: self.text($0, 3))
             }
+            // Keep only the last launcher list, without source or body fields.
+            var cost = values.count * MemoryLayout<PromptSummary>.stride
+            for item in values {
+                cost += item.id.utf8.count + item.categoryID.utf8.count + item.title.utf8.count + item.summary.utf8.count
+                if cost > listBudget { break }
+            }
+            lastList = cost <= listBudget ? (category, values) : nil
+            return values
         }
     }
     func entry(id: String, category: String) throws -> PromptEntry? {
@@ -168,10 +259,28 @@ final class SQLitePromptRepository: ManagedPromptRepository {
     }
     func managedSummaries(category: String?, query search: String) throws -> [ManagedSummary] {
         try query("management-list") {
+            let scope = category.flatMap { $0.isEmpty ? nil : $0 }
+            let fullList = scope == nil && search.isEmpty
+            if managementSnapshot != nil || fullList {
+                try validateSnapshots()
+                if let managementSnapshot { return managementSnapshot.matching(category: scope, query: search) }
+            }
             // instr treats percent, underscore and quotes literally; body fields are never searched.
-            try rows("SELECT id, category_id, title, summary, source FROM prompts WHERE (? = '' OR category_id = ?) AND (? = '' OR instr(lower(title), lower(?)) > 0 OR instr(lower(summary), lower(?)) > 0) ORDER BY sort_order, id", [category ?? "", category ?? "", search, search, search]) {
+            var filters: [String] = [], bindings: [String] = []
+            if let category = scope {
+                filters.append("category_id = ?")
+                bindings.append(category)
+            }
+            if !search.isEmpty {
+                filters.append("(instr(lower(title), lower(?)) > 0 OR instr(lower(summary), lower(?)) > 0)")
+                bindings += [search, search]
+            }
+            let predicate = filters.isEmpty ? "" : " WHERE " + filters.joined(separator: " AND ")
+            let result = try rows("SELECT id, category_id, title, summary, source FROM prompts" + predicate + " ORDER BY sort_order", bindings) {
                 ManagedSummary(summary: .init(id: self.text($0, 0), categoryID: self.text($0, 1), title: self.text($0, 2), summary: self.text($0, 3)), source: self.text($0, 4))
             }
+            if fullList { managementSnapshot = SummarySnapshot(result) }
+            return result
         }
     }
     func save(_ entry: PromptEntry, replacing original: PromptEntry?) throws {
@@ -269,22 +378,71 @@ final class SQLitePromptRepository: ManagedPromptRepository {
         do {
             try attachActivity()
             try execute("INSERT INTO activity.usage_events VALUES(?,?,?,?,?,?)", [UUID().uuidString, entry.id, entry.categoryID, entry.title, kind.rawValue, String(date.timeIntervalSince1970)])
+            let changes = sqlite3_total_changes64(db)
+            // Reconcile one confirmed insert on the next read. Any additional writes require a fresh scan.
+            if let cached = lastUsage, cached.pendingRowID == nil, changes - cached.changes == 1, sqlite3_changes(db) == 1 {
+                lastUsage?.changes = changes
+                lastUsage?.pendingRowID = sqlite3_last_insert_rowid(db)
+            } else {
+                lastUsage = nil
+            }
             logger.write(.usageRecorded, fields: .init(stage: kind.rawValue, rowCount: 1))
         } catch { logger.write(.storageFailed, level: .error, fields: .init(stage: "usage", systemCode: errorCode(error))); throw error }
     }
-    func usage(since: Date?) throws -> [UsageRecord] {
-        try query("usage") {
+    func usage(since: Date?, category: String? = nil, end: Date = Date()) throws -> UsageSummary {
+        try query("usage", rowCount: \.total) {
             try attachActivity()
-            let categoryIDs = Set(try categories().map(\.id))
-            return try rows("SELECT prompt_id,category_id,title,kind,created_at FROM activity.usage_events WHERE created_at>=? ORDER BY created_at,id", [String(since?.timeIntervalSince1970 ?? 0)]) {
-                let date = sqlite3_column_double($0, 4)
-                let category = self.text($0, 1)
-                guard let kind = UsageKind(rawValue: self.text($0, 3)), date.isFinite,
-                      categoryIDs.contains(category) else { throw SQLiteFailure(code: SQLITE_CORRUPT) }
-                return UsageRecord(promptID: self.text($0, 0), categoryID: category, title: self.text($0, 2), kind: kind, date: Date(timeIntervalSince1970: date))
+            try execute("BEGIN")
+            do {
+                let result = try readUsage(since: since, category: category, end: end)
+                try execute("COMMIT")
+                return result
+            } catch {
+                try? execute("ROLLBACK")
+                lastUsage = nil
+                throw error
             }
         }
     }
+
+    private func readUsage(since: Date?, category: String?, end: Date) throws -> UsageSummary {
+        let categories = try categoryCatalog()
+        let indices = Dictionary(uniqueKeysWithValues: categories.enumerated().map { ($0.element.id, $0.offset) })
+        let changes = sqlite3_total_changes64(db)
+        guard let version = try rows("PRAGMA activity.data_version", decode: { sqlite3_column_int64($0, 0) }).first else {
+            throw SQLiteFailure(code: SQLITE_ERROR)
+        }
+        let filter = category == nil ? "" : " AND category_id=?"
+        let select = "SELECT prompt_id,category_id,title,kind,created_at FROM activity.usage_events WHERE created_at>=?" + filter
+        let bindings = [String(since?.timeIntervalSince1970 ?? 0)] + (category.map { [$0] } ?? [])
+        func decode(_ row: OpaquePointer) throws -> (event: UsageRecord, index: Int) {
+            let date = sqlite3_column_double(row, 4), categoryID = text(row, 1)
+            guard date.isFinite, let kind = UsageKind(rawValue: text(row, 3)), let index = indices[categoryID] else {
+                throw SQLiteFailure(code: SQLITE_CORRUPT)
+            }
+            return (UsageRecord(promptID: text(row, 0), categoryID: categoryID, title: text(row, 2),
+                                kind: kind, date: Date(timeIntervalSince1970: date)), index)
+        }
+        if let cached = lastUsage, cached.since == since, cached.category == category, cached.summary.categories == categories,
+           cached.version == version, cached.changes == changes, var result = cached.summary.advanced(to: end, since: since) {
+            guard let rowID = cached.pendingRowID else { return result }
+            let row = try rows(select + " AND rowid=?", bindings + [String(rowID)], decode: decode).first
+            if row.map({ result.appendLatest($0.event, categoryIndex: $0.index) }) ?? true {
+                lastUsage?.summary = result
+                lastUsage?.pendingRowID = nil
+                return result
+            }
+        }
+        let result = try UsageSummary.load(categories: categories, since: since, end: end) { visit in
+            try forEachRow(select + " ORDER BY created_at,id", bindings) { row in
+                let value = try decode(row)
+                visit(value.event, value.index)
+            }
+        }
+        lastUsage = CachedUsage(since: since, category: category, version: version, changes: changes, summary: result)
+        return result
+    }
+
     func create(_ entry: PromptEntry, operationID: UUID) throws {
         let start = ProcessInfo.processInfo.systemUptime
         logger.write(.storageSaveStarted, operationID: operationID, fields: .init(stage: "create"))
@@ -304,11 +462,14 @@ final class SQLitePromptRepository: ManagedPromptRepository {
         }
     }
     private func query<T>(_ layer: String, _ body: () throws -> [T]) throws -> [T] {
+        try query(layer, rowCount: \.count, body)
+    }
+    private func query<T>(_ layer: String, rowCount: (T) -> Int, _ body: () throws -> T) throws -> T {
         let start = ProcessInfo.processInfo.systemUptime
         do {
             try open()
             let result = try body()
-            logger.write(.storageQuery, fields: .init(stage: layer, elapsedMilliseconds: elapsed(start), rowCount: result.count))
+            logger.write(.storageQuery, fields: .init(stage: layer, elapsedMilliseconds: elapsed(start), rowCount: rowCount(result)))
             return result
         } catch {
             logger.write(.storageFailed, level: .error, fields: .init(stage: layer, systemCode: errorCode(error), elapsedMilliseconds: elapsed(start)))
@@ -336,13 +497,17 @@ final class SQLitePromptRepository: ManagedPromptRepository {
         guard code == SQLITE_DONE else { throw SQLiteFailure(code: code) }
     }
     private func rows<T>(_ sql: String, _ values: [String] = [], decode: (OpaquePointer) throws -> T) throws -> [T] {
-        let stmt = try statement(sql, values); defer { sqlite3_finalize(stmt) }
         var result: [T] = []
+        try forEachRow(sql, values) { result.append(try decode($0)) }
+        return result
+    }
+    private func forEachRow(_ sql: String, _ values: [String], visit: (OpaquePointer) throws -> Void) throws {
+        let stmt = try statement(sql, values); defer { sqlite3_finalize(stmt) }
         while true {
             let code = sqlite3_step(stmt)
-            if code == SQLITE_DONE { return result }
+            if code == SQLITE_DONE { return }
             guard code == SQLITE_ROW else { throw SQLiteFailure(code: code) }
-            result.append(try decode(stmt))
+            try visit(stmt)
         }
     }
     private func text(_ stmt: OpaquePointer, _ column: Int32) -> String {

@@ -86,7 +86,8 @@ protocol ManagedPromptRepository: PromptRepository {
     func editorDraft() throws -> EditorDraft?
     func discardDraft() throws
     func recordUsage(_ entry: PromptEntry, kind: UsageKind, date: Date) throws
-    func usage(since: Date?) throws -> [UsageRecord]
+    func categoryCatalog() throws -> [PromptCategory]
+    func usage(since: Date?, category: String?, end: Date) throws -> UsageSummary
 }
 
 struct EditorDraft: Codable, Equatable {
@@ -118,16 +119,18 @@ final class PromptLibrary {
     init(repository: PromptRepository) { self.repository = repository }
     convenience init() { self.init(repository: SQLitePromptRepository(url: SQLitePromptRepository.defaultURL)) }
     convenience init(entries: [PromptEntry]) { self.init(repository: MemoryPromptRepository(entries: entries)) }
-    private func managed<T>(_ operation: @escaping (ManagedPromptRepository) throws -> T, completion: @escaping (Result<T, Error>) -> Void) {
-        queue.async { [repository] in
+    @discardableResult private func managed<T>(_ operation: @escaping (ManagedPromptRepository) throws -> T, completion: @escaping (Result<T, Error>) -> Void) -> DispatchWorkItem {
+        let work = DispatchWorkItem { [repository] in
             let result = Result<T, Error> {
                 guard let repository = repository as? ManagedPromptRepository else { throw LibraryFailure.readOnly }
                 return try operation(repository)
             }
             DispatchQueue.main.async { completion(result) }
         }
+        queue.async(execute: work)
+        return work
     }
-    func manage(category: String?, query: String, completion: @escaping (Result<[ManagedSummary], Error>) -> Void) {
+    @discardableResult func manage(category: String?, query: String, completion: @escaping (Result<[ManagedSummary], Error>) -> Void) -> DispatchWorkItem {
         managed({ try $0.managedSummaries(category: category, query: query) }, completion: completion)
     }
     func save(_ entry: PromptEntry, replacing original: PromptEntry?, completion: @escaping (Result<Void, Error>) -> Void) {
@@ -162,7 +165,25 @@ final class PromptLibrary {
         }
     }
     func flush(completion: @escaping () -> Void) { queue.async { DispatchQueue.main.async(execute: completion) } }
-    private func experience<T>(_ operation: @escaping (ExperienceRepository) throws -> T) async throws -> T {
+    private func weekly<T>(_ operation: @escaping (WeeklyDigestRepository) throws -> T) async throws -> T {
+        try await withCheckedThrowingContinuation { continuation in
+            managed({ repository in
+                guard let repository = repository as? WeeklyDigestRepository else { throw LibraryFailure.readOnly }
+                return try operation(repository)
+            }, completion: { continuation.resume(with: $0) })
+        }
+    }
+    func weeklyDigestState() async throws -> WeeklyDigestState { try await weekly { try $0.weeklyDigestState() } }
+    func claimWeeklyDigest(_ period: WeeklyPeriod) async throws -> Bool { try await weekly { try $0.claimWeeklyDigest(period) } }
+    func publishWeeklyDigest(_ issue: WeeklyIssue) async throws { try await weekly { try $0.publishWeeklyDigest(issue) } }
+    func weeklyCategories() async throws -> [PromptCategory] {
+        try await withCheckedThrowingContinuation { continuation in
+            managed({ try $0.categoryCatalog() }, completion: { continuation.resume(with: $0) })
+        }
+    }
+    // Keep revision capture and dispatch on the same actor. An executor hop
+    // before enqueue can put revision N+1 ahead of N. SQL stays on queue.
+    @MainActor private func experience<T>(_ operation: @escaping (ExperienceRepository) throws -> T) async throws -> T {
         try await withCheckedThrowingContinuation { continuation in
             managed({ repository in
                 guard let repository = repository as? ExperienceRepository else { throw LibraryFailure.readOnly }
@@ -172,7 +193,7 @@ final class PromptLibrary {
     }
 
     func experienceDraft() async throws -> ExperienceSession? { try await experience { try $0.experienceDraft() } }
-    func storeExperienceDraft(_ session: ExperienceSession) async throws { try await experience { try $0.storeExperienceDraft(session) } }
+    @MainActor func storeExperienceDraft(_ session: ExperienceSession) async throws { try await experience { try $0.storeExperienceDraft(session) } }
     func saveExperiences(_ session: ExperienceSession) async throws -> [PromptEntry] {
         let saved = try await experience { try $0.saveExperiences(session) }
         await MainActor.run {
@@ -184,7 +205,9 @@ final class PromptLibrary {
         try await experience { try $0.deleteEntry(original) }
         await MainActor.run { NotificationCenter.default.post(name: .promptLibraryChanged, object: self, userInfo: ["id": original.id, "category": original.categoryID, "previousCategory": original.categoryID]) }
     }
-    func usage(since: Date?, completion: @escaping (Result<[UsageRecord], Error>) -> Void) { managed({ try $0.usage(since: since) }, completion: completion) }
+    func usage(since: Date?, category: String?, end: Date, completion: @escaping (Result<UsageSummary, Error>) -> Void) {
+        managed({ try $0.usage(since: since, category: category, end: end) }, completion: completion)
+    }
     func load(_ page: LauncherPage, completion: @escaping (Result<LibraryPageContent, Error>) -> Void) {
         queue.async { [repository] in
             let result = Result<LibraryPageContent, Error> {

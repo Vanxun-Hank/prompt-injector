@@ -103,6 +103,8 @@ bash scripts/build-app.sh
 
 ## 常用安装包交付检查 · 2026-11-02
 
+当前入口已于 2026-11-04 改为 `/Applications/Prompt Injector.app`，可在 Finder 的「应用程序」中打开。原 `~/Library/Application Support/Prompt Injector/Build/Prompt Injector.app` 是指向该包的符号链接，避免两个常用副本各自变旧。下文开发目录安装记录保留作历史；后续交付核对 `/Applications` 的实际进程与构建身份。完整安装、数据验证和恢复步骤见 [Applications 安装记录](applications-installation.md)。
+
 独立审查包通过和打开，不代表常用安装位置已更新。此次用户重开后运行的仍是 `~/Library/Application Support/Prompt Injector/Build/Prompt Injector.app` 的 v0.2.0（20261030T162750Z），而 v0.3.1 只在 Reading-V2-Review。
 
 完成已授权的本机更新时：正常退出旧进程并等待队列排空；成对备份两库和旧包；把通过回归的同一签名包暂存并验证，再替换常用路径。从该路径重新打开后，同时核对实际 PID 路径、app.started 的版本／build ID／源码指纹、签名及原生窗口。仅 `build/Prompt Injector.app` 链接或“已打开审查包”不算常用安装交付。
@@ -116,3 +118,7 @@ bash scripts/build-app.sh
 ## v0.5 本机更新 · 2026-11-04
 
 V6 最终回归包原样安装，build20261103T163837Z／source d94a2d15362f0e4767628abbd9e57aeeebdde63d5ffab28f67ac5a084cf84ca4。备份 before-v050-20261103T163945Z 包含旧签名 App 和两库，Keychain 不变。正式库此时已是 0 条内容、7 分类；打开后内容和历史一致，已有经验草稿恢复并受用户并行操作，不能把草稿摘要变化算成安装数据丢失或声称逐字段不变。最新报告与恢复限制见 testing.md；不要恢复早期28条备份来覆盖后续有效状态。
+
+## v0.5.1 管理修复更新 · 2026-11-04
+
+通过完整119 Swift／9 Python／165原生检查／36图后，同一签名审查包更新常用路径，实际PID50476／build20261104T032707Z。旧包与两库备份 before-v051-20261104T033121Z；安装后表摘要不变，恢复3条草稿后JSON键顺序改变但解码值及revision相同，规范化两库内容一致。源码指纹、报告、Figma修复前备份与独立代码／数据恢复步骤见 [management-ui-fixes.md](management-ui-fixes.md)。本轮不包含真实API和跨应用插入复验。

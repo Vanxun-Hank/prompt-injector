@@ -1,8 +1,8 @@
-# DeepSeek 系统提示词 · 可编辑审阅副本
+# 经验整理系统提示词 · 可编辑审阅副本
 
 > v0.5：以下是供手改审阅的副本，App 不自动读取。新整理已去除 discussion 字段和“讨论补充”追加指令；聊天提示词仅为 v0.4 历史。当前请求携带 originalExperience、originalContext、source 与实时 categories。实际提示词以 DeepSeekClient.swift 为准，不覆盖本文件中用户的修改。
 
-2026-11-03，从当前工作区 `macOS/PromptInjector/Services/DeepSeekClient.swift` 原样提取。包含尚未安装的拆分边界修复；正在使用的 App 不一定与本文件一致。
+2026-11-03，从当前工作区 `macOS/PromptInjector/Services/OpenAIExperienceClient.swift` 原样提取。包含尚未安装的拆分边界修复；正在使用的 App 不一定与本文件一致。
 
 这是给用户审阅和修改的副本，App 不会自动读取它。可以直接在这里修改文字，再将确认的版本同步到 Swift 常量；保存本文件不会改变运行中的 App，也不会发送 API 请求。
 
