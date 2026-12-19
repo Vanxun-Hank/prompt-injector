@@ -2,6 +2,7 @@ import Foundation
 import Darwin
 
 enum DiagnosticEvent: String, Codable, Sendable {
+    case companionStage = "companion.stage", companionFailed = "companion.failed"
     case appStopping = "app.stopping"
     case managementWindowState = "management.window_state"
     case appStarted = "app.started", appStopped = "app.stopped", libraryFailed = "library.load_failed"

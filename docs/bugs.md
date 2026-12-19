@@ -1,5 +1,9 @@
 # Bug 与回归记录
 
+## Companion 的条件偏好误用于其他主题 · 2026-12-19
+
+V21 首次失败时，翻译菜单和翻译论文都因「翻译」命中同一条偏好。59ed52e 将具体领域与通用翻译条件分开匹配。先失败再通过的用例为 testSpecificPreferenceCannotFollowTranslationIntoUnrelatedSubject 和 testPaperTranslationPreferenceDoesNotLeakIntoMenuTranslation。适用范围仍取决于有限的主题词与模型理解。
+
 ## 启动和重开入口 · 2026-12-14
 
 普通启动与管理窗口尚未创建时的重开曾共用浮窗入口。AppKit 的可见窗口标记也会计入浮窗，导致只显示浮窗时点击 Dock 不能恢复管理。依据新的入口约定，普通启动和菜单栏主点击复用管理窗口，Dock 重开时检查管理窗口本身和最小化状态。只有快捷键唤起浮窗。检查名称为 `launch/*`、`management/reopen-from-launcher`、`management/reopen-both-visible`、`management/reopen-minimized`，验证边界见[测试记录](testing.md#启动与图标入口--2026-12-14)。

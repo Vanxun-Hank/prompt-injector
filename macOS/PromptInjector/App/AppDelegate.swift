@@ -7,6 +7,11 @@ import Carbon
     var management: ManagementWindowController?
     private(set) var status: NSStatusItem?
     private var hotKey: EventHotKeyRef?
+    private var companionKey: EventHotKeyRef?
+    private var companion: CompanionWindowController?
+    private var conversation: CompanionCoordinator?
+    private var loadingConversation: Task<Void, Never>?
+    private var wantsCompanion = false
     private var hotKeyHandler: EventHandlerRef?
     private var lastExternalApp: NSRunningApplication?
     private var shortcutItems: [NSMenuItem] = []
@@ -60,12 +65,14 @@ import Carbon
         controller = LauncherWindowController(library: library)
         setupMenu()
         if !ReviewSession.isolated { registerShortcut() }
+        if companionKey == nil { installCompanionFallback() }
         let args = CommandLine.arguments
         if args.contains("--manage") || !args.contains("--start-hidden") {
             openManagement()
         } else {
             DiagnosticLog.shared.write(.managementWindowState, fields: .init(stage: "start-hidden"))
         }
+        if ReviewSession.bundle && args.contains("--qa-companion") { toggleCompanion() }
         if args.contains("--verify-ui") && !ReviewSession.interactive { runVerification() }
     }
     @objc private func applicationActivated(_ notification: Notification) {
@@ -77,17 +84,25 @@ import Carbon
         if ReviewSession.isolated { return nil }
         let front = NSWorkspace.shared.frontmostApplication
         if front?.processIdentifier != ProcessInfo.processInfo.processIdentifier { return front }
+        // The chat composer is not an externally captured target. Never paste
+        // through to the application the user left before opening Companion.
+        if companion?.window?.isKeyWindow == true { return nil }
         return lastExternalApp
     }
     @objc func toggle() {
         guard let controller else { return }
         if controller.isPresented { controller.hide() }
-        else { controller.show(capturing: externalTarget()) }
+        else {
+            let target = externalTarget()
+            hideCompanion()
+            controller.show(capturing: target)
+        }
     }
     @objc private func quit() { NSApp.terminate(nil) }
     @objc func openManagement() {
         guard let controller else { return }
         if controller.isPresented { controller.hide(animated: false) }
+        hideCompanion()
         if management == nil { management = ManagementWindowController(library: controller.launcher.library) }
         let window = management?.window
         let minimized = window?.isMiniaturized == true
@@ -160,9 +175,17 @@ import Carbon
         let finish: (Bool) -> Void = { [weak self] saved in
             guard let self else { return }
             guard saved else { self.terminationInProgress = false; self.management?.show(); return }
-            library.flush { [weak self] in
-                self?.terminationReady = true; self?.terminationInProgress = false
-                NSApp.terminate(nil)
+            Task { @MainActor in
+                await self.loadingConversation?.value
+                if let conversation = self.conversation, !(await conversation.shutdown()) {
+                    self.terminationInProgress = false
+                    if self.companion?.isPresented != true { self.toggleCompanion() }
+                    return
+                }
+                library.flush {
+                    self.terminationReady = true; self.terminationInProgress = false
+                    NSApp.terminate(nil)
+                }
             }
         }
         if let management, management.needsTerminationSave {
@@ -247,10 +270,16 @@ import Carbon
     private func registerShortcut() {
         var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
         let pointer = Unmanaged.passUnretained(self).toOpaque()
-        let handlerStatus = InstallEventHandler(GetApplicationEventTarget(), { _, _, data in
-            guard let data else { return noErr }
+        let handlerStatus = InstallEventHandler(GetApplicationEventTarget(), { _, event, data in
+            guard let data, let event else { return OSStatus(eventNotHandledErr) }
+            var hotKeyID = EventHotKeyID()
+            let result = GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID),
+                                           nil, MemoryLayout<EventHotKeyID>.size, nil, &hotKeyID)
+            guard result == noErr, let route = CompanionShortcut.route(hotKeyID) else { return OSStatus(eventNotHandledErr) }
             let app = Unmanaged<AppDelegate>.fromOpaque(data).takeUnretainedValue()
-            DispatchQueue.main.async { app.toggle() }
+            DispatchQueue.main.async {
+                if route == .chat { app.toggleCompanion() } else { app.toggle() }
+            }
             return noErr
         }, 1, &spec, pointer, &hotKeyHandler)
         guard handlerStatus == noErr else {
@@ -259,6 +288,15 @@ import Carbon
             return
         }
         installShortcut(min(selectedShortcut, shortcutOptions.count - 1))
+        let result = RegisterEventHotKey(UInt32(kVK_Space), UInt32(optionKey), CompanionShortcut.chatID,
+                                         GetApplicationEventTarget(), 0, &companionKey)
+        if result == noErr {
+            if hotKey != nil { status?.button?.toolTip = "Prompt Injector" }
+            DiagnosticLog.shared.write(.shortcutRegistered, fields: .init(stage: "companion"))
+        } else {
+            companionKey = nil
+            DiagnosticLog.shared.write(.shortcutFailed, level: .warning, fields: .init(stage: "companion", systemCode: Int(result)))
+        }
     }
     @objc private func changeShortcut(_ sender: NSMenuItem) { installShortcut(sender.tag) }
     private func installShortcut(_ index: Int) {
@@ -272,7 +310,7 @@ import Carbon
             hotKey = candidate
             UserDefaults.standard.set(index, forKey: "launcher.shortcut.v1")
             shortcutItems.forEach { $0.state = $0.tag == index ? .on : .off }
-            status?.button?.toolTip = "Prompt Injector"
+            status?.button?.toolTip = companionKey == nil ? "⌥Space 不可用，右键打开伴侣窗口" : "Prompt Injector"
         }
         if result != noErr {
             DiagnosticLog.shared.write(.shortcutFailed, level: .error, fields: .init(stage: "registration", systemCode: Int(result), shortcutIndex: index))
@@ -284,15 +322,79 @@ import Carbon
         // A visible launcher also counts as a window here. Only defer to AppKit
         // when the actual management window is already on screen.
         if flag, let window = management?.window, window.isVisible, !window.isMiniaturized,
-           controller?.isPresented != true { return true }
+           controller?.isPresented != true, companion?.isPresented != true { return true }
         openManagement()
         return false
     }
     func applicationWillTerminate(_ notification: Notification) {
         if ReviewSession.isolated { ReviewSession.clipboard.releaseGlobally() }
         if let hotKey { UnregisterEventHotKey(hotKey) }
+        if let companionKey { UnregisterEventHotKey(companionKey) }
         if let hotKeyHandler { RemoveEventHandler(hotKeyHandler) }
         DiagnosticLog.shared.write(.appStopped)
         DiagnosticLog.shared.flush()
+    }
+}
+
+enum CompanionShortcut: Equatable {
+    case launcher, chat
+    static let chatID = EventHotKeyID(signature: 0x50494E4A, id: 3)
+    static func route(_ key: EventHotKeyID) -> Self? {
+        guard key.signature == chatID.signature else { return nil }
+        switch key.id {
+        case 1, 2: return .launcher
+        case chatID.id: return .chat
+        default: return nil
+        }
+    }
+}
+
+extension AppDelegate {
+    private func installCompanionFallback() {
+        // Classic or another app may already own Option-Space. Never change their settings.
+        let item = NSMenuItem(title: "伴侣窗口", action: #selector(toggleCompanion), keyEquivalent: "")
+        item.target = self
+        NSApp.mainMenu?.items.first?.submenu?.insertItem(item, at: 1)
+        if !ReviewSession.isolated { status?.button?.toolTip = "⌥Space 不可用，右键打开伴侣窗口" }
+    }
+
+    private func hideCompanion() {
+        wantsCompanion = false
+        if companion?.isPresented == true { companion?.hide() }
+    }
+
+    @objc private func toggleCompanion() {
+        guard !terminationInProgress else { return }
+        if let controller, controller.isPresented { controller.hide(animated: false) }
+        if let companion {
+            companion.toggle()
+            return
+        }
+        wantsCompanion.toggle()
+        guard loadingConversation == nil else { return }
+        loadingConversation = Task { @MainActor in
+            defer { self.loadingConversation = nil }
+            let isolated = ReviewSession.isolated
+            let root = isolated ? ReviewSession.directory : SQLitePromptRepository.defaultURL.deletingLastPathComponent()
+            let url = root.appendingPathComponent("Companion/conversations.sqlite3")
+            do {
+                let store = try await Task.detached { try CompanionStore(url: url, log: .shared) }.value
+                let service: CompanionAPI = isolated ? CompanionPreviewAPI() : CompanionOpenAI()
+                let runtime = CompanionCoordinator(store: store, api: service, log: .shared, autoSchedule: !isolated)
+                try await runtime.restore()
+                conversation = runtime
+                let panel = CompanionWindowController(model: runtime.model)
+                companion = panel
+                if wantsCompanion && !terminationInProgress { panel.toggle() }
+            } catch {
+                DiagnosticLog.shared.write(.companionFailed, level: .error, fields: .init(stage: "open"))
+                guard wantsCompanion && !terminationInProgress else { return }
+                wantsCompanion = false
+                let alert = NSAlert()
+                alert.messageText = "无法打开伴侣窗口"
+                alert.informativeText = CompanionCoordinator.message(for: error)
+                alert.runModal()
+            }
+        }
     }
 }
