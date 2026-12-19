@@ -104,6 +104,7 @@ final class CompanionRenderingTests: XCTestCase {
         XCTAssertGreaterThan(answer.textContainer?.containerSize.width ?? 0, 200)
         XCTAssertEqual(view.scroll.documentVisibleRect.minY, 0, accuracy: 1)
         XCTAssertFalse(view.bottomButton.isHidden)
+        view.reduceMotion = { true }
         view.bottomButton.onPress?()
         XCTAssertTrue(view.bottomButton.isHidden)
         view.apply(.init(sessionID: "B"))
@@ -242,6 +243,7 @@ final class CompanionRenderingTests: XCTestCase {
         XCTAssertEqual(send.glyph, .send)
         XCTAssertFalse(view.transcript.bottomButton.isHidden)
         XCTAssertEqual(composer.minY - view.transcript.bottomButton.frame.midY, 36)
+        view.transcript.reduceMotion = { true }
         view.transcript.bottomButton.onPress?()
         XCTAssertTrue(view.transcript.bottomButton.isHidden)
     }
@@ -341,5 +343,67 @@ final class CompanionRenderingTests: XCTestCase {
             XCTAssertEqual(input.frame, original)
             XCTAssertEqual(surface.input.string, "输入消息不应移动")
         }
+    }
+
+    @MainActor func testReturnToBottomEasesOutRetargetsAndYieldsToScrolling() {
+        let view = CompanionTranscript(frame: NSRect(x: 0, y: 0, width: 360, height: 320))
+        var turn = CompanionTurn(sessionID: "chat", id: "t", attemptID: "a", prompt: "问题",
+                                 answer: String(repeating: "段落\n", count: 60))
+        let scroll = view.scroll
+        let clip = scroll.contentView
+        func display() {
+            view.apply(.init(sessionID: turn.sessionID, turns: [turn]))
+            view.layoutSubtreeIfNeeded()
+        }
+        func manual(_ y: CGFloat) {
+            clip.scroll(to: .init(x: 0, y: y))
+            scroll.reflectScrolledClipView(clip)
+        }
+        var elapsed: TimeInterval = 0
+        view.reduceMotion = { false }
+        view.now = { elapsed }
+        display()
+        manual(0)
+        view.bottomButton.onPress?()
+        var positions = [clip.bounds.minY]
+        for fraction in [0.25, 0.5, 0.75, 1.0] {
+            elapsed = fraction * CompanionTranscript.returnDuration
+            view.advanceReturn()
+            positions.append(clip.bounds.minY)
+        }
+        let deltas = zip(positions.dropFirst(), positions).map(-)
+        XCTAssertTrue(deltas.allSatisfy { $0 > 0 })
+        XCTAssertTrue(zip(deltas, deltas.dropFirst()).allSatisfy { $0 > $1 })
+        XCTAssertTrue(view.bottomButton.isHidden)
+        XCTAssertEqual(clip.bounds.maxY, clip.documentRect.maxY, accuracy: 1)
+
+        manual(0)
+        view.bottomButton.onPress?()
+        elapsed += 0.12
+        view.advanceReturn()
+        turn.answer += String(repeating: "追加\n", count: 15)
+        display()
+        XCTAssertFalse(view.bottomButton.isHidden)
+        elapsed += 0.25
+        view.advanceReturn()
+        XCTAssertEqual(clip.bounds.maxY, clip.documentRect.maxY, accuracy: 1)
+
+        manual(0)
+        view.bottomButton.onPress?()
+        elapsed += 0.08
+        view.advanceReturn()
+        manual(154)
+        elapsed += 0.32
+        view.advanceReturn()
+        XCTAssertEqual(clip.bounds.minY, 154, accuracy: 1)
+        XCTAssertFalse(view.bottomButton.isHidden)
+
+        view.bottomButton.onPress?()
+        view.apply(.init(sessionID: "other"))
+        view.layoutSubtreeIfNeeded()
+        elapsed += 0.1
+        view.advanceReturn()
+        XCTAssertTrue(view.rows.isEmpty)
+        XCTAssertEqual(clip.bounds.minY, 0, accuracy: 1)
     }
 }

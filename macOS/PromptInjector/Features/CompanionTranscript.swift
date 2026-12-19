@@ -221,6 +221,12 @@ private final class CompanionBlockView: FlippedView {
     private var jump = true
     private var anchor: (String, CGFloat)?
     private var arranging = false
+    private var returnTimer: Timer?
+    private var travel: (origin: CGFloat, time: TimeInterval)?
+    private var advancing = false
+    static let returnDuration = 0.32
+    var reduceMotion = { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
+    var now = { ProcessInfo.processInfo.systemUptime }
     var onAction: ((CompanionAction) -> Void)?
 
     override init(frame: NSRect) {
@@ -243,18 +249,58 @@ private final class CompanionBlockView: FlippedView {
         document.addSubview(earlierButton)
         earlierButton.onPress = { [weak self] in self?.onAction?(.earlier) }
         bottomButton.isHidden = true
-        bottomButton.onPress = { [weak self] in self?.goToBottom() }
+        bottomButton.onPress = { [weak self] in self?.beginReturn() }
         addSubview(bottomButton)
+        NotificationCenter.default.addObserver(self, selector: #selector(cancelReturn),
+            name: NSScrollView.willStartLiveScrollNotification, object: scroll)
     }
     required init?(coder: NSCoder) { fatalError() }
 
     @objc private func scrolled() {
-        guard !arranging else { return }
+        guard !arranging, !advancing else { return }
+        cancelReturn()
         follow = scroll.documentVisibleRect.maxY >= document.bounds.height - 8
         bottomButton.isHidden = follow
     }
 
+    private func beginReturn() {
+        cancelReturn()
+        guard !reduceMotion() else { goToBottom(); return }
+        travel = (scroll.documentVisibleRect.minY, now())
+        follow = false
+        let timer = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] timer in
+            MainActor.assumeIsolated {
+                guard let self else { timer.invalidate(); return }
+                self.advanceReturn()
+            }
+        }
+        returnTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
+    }
+
+    // The destination follows appended content. An actual wheel or scrollbar event
+    // cancels the trip instead of allowing a later frame to pull the reader back.
+    func advanceReturn() {
+        guard let travel else { return }
+        let progress = min(1, max(0, (now() - travel.time) / Self.returnDuration))
+        if progress >= 1 || reduceMotion() { goToBottom(); return }
+        let bottom = max(0, document.bounds.height - scroll.contentSize.height)
+        let remaining = CGFloat(1 - progress)
+        let target = bottom - (bottom - travel.origin) * remaining * remaining * remaining
+        advancing = true
+        scroll.contentView.scroll(to: .init(x: 0, y: target))
+        scroll.reflectScrolledClipView(scroll.contentView)
+        advancing = false
+    }
+
+    @objc private func cancelReturn() {
+        returnTimer?.invalidate()
+        returnTimer = nil
+        travel = nil
+    }
+
     func goToBottom() {
+        cancelReturn()
         let bottom = max(0, document.bounds.height - scroll.contentSize.height)
         scroll.contentView.scroll(to: .init(x: 0, y: bottom))
         scroll.reflectScrolledClipView(scroll.contentView)
@@ -265,6 +311,7 @@ private final class CompanionBlockView: FlippedView {
     func apply(_ state: CompanionState) {
         let switched = active != state.sessionID
         if switched || rows.last?.turn?.id != state.turns.last?.id {
+            cancelReturn()
             jump = true
             anchor = nil
         } else if rows.first?.turn?.id != state.turns.first?.id,
@@ -321,7 +368,7 @@ private final class CompanionBlockView: FlippedView {
             }
             scroll.contentView.scroll(to: .init(x: 0, y: min(max(0, target), document.bounds.height - scroll.contentSize.height)))
             scroll.reflectScrolledClipView(scroll.contentView)
-            follow = scroll.documentVisibleRect.maxY >= document.bounds.height - 8
+            follow = travel == nil && scroll.documentVisibleRect.maxY >= document.bounds.height - 8
             bottomButton.isHidden = follow
         }
         jump = false
