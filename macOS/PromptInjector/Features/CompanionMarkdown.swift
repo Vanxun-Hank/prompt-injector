@@ -12,6 +12,7 @@ enum CompanionMarkdown {
         let lines = markdown.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
         var result: [Block] = [], paragraph: [String] = []
         func flush() {
+            while let last = paragraph.last, last.allSatisfy(\.isWhitespace) { paragraph.removeLast() }
             if !paragraph.isEmpty {
                 result.append(.text(paragraph.joined(separator: "\n")))
                 paragraph.removeAll(keepingCapacity: true)
@@ -47,7 +48,7 @@ enum CompanionMarkdown {
                 }
                 result.append(.table(rows))
             } else {
-                paragraph.append(line)
+                if !paragraph.isEmpty || !stripped.isEmpty { paragraph.append(line) }
                 i += 1
             }
         }
@@ -109,8 +110,20 @@ enum CompanionMarkdown {
             return result
         case let .text(body):
             let result = NSMutableAttributedString()
-            for (i, source) in body.components(separatedBy: "\n").enumerated() {
-                if i > 0 { result.append(NSAttributedString(string: "\n")) }
+            // Markdown uses blank lines as paragraph separators. TextKit would charge
+            // a full line for each one, then add another gap next to a code/table block.
+            let normal = NSMutableParagraphStyle()
+            normal.minimumLineHeight = 24
+            normal.lineBreakMode = .byWordWrapping
+            let paragraph = normal.mutableCopy() as! NSMutableParagraphStyle
+            paragraph.paragraphSpacingBefore = 9
+            var separated = false
+            for source in body.components(separatedBy: "\n") {
+                if source.allSatisfy(\.isWhitespace) {
+                    separated = result.length > 0
+                    continue
+                }
+                if result.length > 0 { result.append(NSAttributedString(string: "\n")) }
                 var text = source
                 let level = text.prefix(while: { $0 == "#" }).count
                 let isHeading = (1...6).contains(level) && text.dropFirst(level).first == " "
@@ -121,12 +134,12 @@ enum CompanionMarkdown {
                     text = spaces + "• " + line.dropFirst(2)
                 }
                 let run = inline(text, size: isHeading ? (level <= 2 ? 18 : 16) : 15, prominent: isHeading)
+                let start = result.length
                 result.append(run)
+                result.addAttribute(.paragraphStyle, value: separated ? paragraph : normal,
+                                    range: NSRange(location: start, length: run.length))
+                separated = false
             }
-            let style = NSMutableParagraphStyle()
-            style.minimumLineHeight = 24
-            style.lineBreakMode = .byWordWrapping
-            result.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: result.length))
             return result
         }
     }
