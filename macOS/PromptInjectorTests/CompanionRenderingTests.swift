@@ -406,4 +406,35 @@ final class CompanionRenderingTests: XCTestCase {
         XCTAssertTrue(view.rows.isEmpty)
         XCTAssertEqual(clip.bounds.minY, 0, accuracy: 1)
     }
+
+    @MainActor func testComposerHitTestingKeepsDragSurfaceBehindTheEditorAndButtons() throws {
+        let model = CompanionModel()
+        let host = FlippedView(frame: .init(origin: .zero, size: CompanionGeometry.compactMinimum))
+        let view = CompanionSurface(model: model)
+        host.addSubview(view)
+        func hit(_ frame: NSRect) -> NSView? {
+            view.hitTest(.init(x: frame.midX, y: frame.midY))
+        }
+        for expanded in [false, true] {
+            host.frame.size = expanded ? CompanionGeometry.minimum : CompanionGeometry.compactMinimum
+            view.frame = host.bounds
+            let turn = CompanionTurn(sessionID: "a", id: "1", attemptID: "1", prompt: "问题", status: .completed)
+            model.state = .init(sessionID: "a", turns: expanded ? [turn] : [])
+            for draft in ["", "测试文字"] {
+                model.state.draft = draft
+                for inside in [false, true, false, true] {
+                    view.setPointerInside(inside, animated: false)
+                    host.layoutSubtreeIfNeeded()
+                    let field = try XCTUnwrap(view.input.enclosingScrollView)
+                    let text = hit(field.frame)
+                    XCTAssertTrue(text === view.input, "\(String(describing: text))")
+                    if !draft.isEmpty { XCTAssertTrue(hit(view.sendButton.frame) === view.sendButton) }
+                    if inside {
+                        XCTAssertTrue(hit(view.closeButton.frame) === view.closeButton)
+                        XCTAssertTrue(hit(view.newButton.frame) === view.newButton)
+                    }
+                }
+            }
+        }
+    }
 }
