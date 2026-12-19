@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 
 // Explicit opt-in only, never invoked by startup, CI, previews or the offline test suite.
 // Synthetic material only. Fail closed when the signing identity cannot read the existing key.
@@ -72,5 +72,65 @@ enum CompanionLive {
             fputs("companion-live failed stage=\(stage) result=\(result)\n", stderr)
             exit(1)
         }
+    }
+
+    // One fixed query. Keep the window unordered and the store temporary. Measure
+    // text layout updates, not display refresh or the speed of the network itself.
+    @MainActor static func verifyLayout() async -> Never {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("Companion-Layout-" + UUID().uuidString)
+        let result: Int32
+        do {
+            _ = NSApplication.shared
+            let key = try OpenAIKeychain.readWithoutInteraction()
+            let api = CompanionOpenAI(key: { key }, reportUsage: { print("tokens=\($0)") })
+            let store = try CompanionStore(url: root.appendingPathComponent("chat.sqlite3"))
+            let runtime = CompanionCoordinator(store: store, api: api, autoSchedule: false)
+            try await runtime.restore()
+            let model = runtime.model
+            let window = NSPanel(contentRect: .init(x: 0, y: 0, width: 360, height: 500),
+                                 styleMask: [.borderless], backing: .buffered, defer: false)
+            window.appearance = NSAppearance(named: .darkAqua)
+            let surface = CompanionSurface(model: model)
+            window.contentView = surface
+            let refresh = model.changed
+            var length = 0
+            var frames = [(time: Double, delta: Int)]()
+            let start = ProcessInfo.processInfo.systemUptime
+            model.changed = { [weak model, weak surface] in
+                refresh?()
+                surface?.layoutSubtreeIfNeeded()
+                guard let text = model?.state.turns.last?.answer, text.count > length else { return }
+                frames.append(((ProcessInfo.processInfo.systemUptime - start) * 1000, text.count - length))
+                length = text.count
+            }
+            model.perform(.send("probe 的中文"))
+            while model.state.busy || model.state.streaming {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            guard !window.isVisible, let last = model.state.turns.last, last.status == .completed,
+                  last.answer.contains("探"), frames.count > 1, let first = frames.first else {
+                throw CompanionFailure.invalid
+            }
+            let gaps = zip(frames, frames.dropFirst()).map { $1.time - $0.time }.sorted()
+            let p95 = gaps[Int(Double(gaps.count - 1) * 0.95)]
+            print("live chars=\(length) frames=\(frames.count) firstMS=\(Int(first.time)) p95GapMS=\(Int(p95)) maxChars=\(frames.map(\.delta).max() ?? 0)")
+            let dir = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+                .appendingPathComponent("artifacts/tests/companion-live-" + UUID().uuidString)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let scroll = surface.transcript.scroll
+            scroll.contentView.scroll(to: .zero)
+            scroll.reflectScrolledClipView(scroll.contentView)
+            guard let bitmap = surface.bitmapImageRepForCachingDisplay(in: surface.bounds) else { throw CompanionFailure.invalid }
+            surface.cacheDisplay(in: surface.bounds, to: bitmap)
+            guard let data = bitmap.representation(using: .png, properties: [:]) else { throw CompanionFailure.invalid }
+            try data.write(to: dir.appendingPathComponent("live.png"))
+            print(dir.path)
+            result = 0
+        } catch {
+            fputs("Live layout probe failed: \(CompanionCoordinator.message(for: error))\n", stderr)
+            result = 1
+        }
+        try? FileManager.default.removeItem(at: root)
+        exit(result)
     }
 }

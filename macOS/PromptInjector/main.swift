@@ -14,6 +14,11 @@ if !ReviewSession.isolated, let index = CommandLine.arguments.firstIndex(of: "--
 
 if CommandLine.arguments.contains("--verify-companion-live") {
     guard !ReviewSession.isolated else { exit(2) }
+    if CommandLine.arguments.contains("--layout-only") {
+        Task { @MainActor in await CompanionLive.verifyLayout() }
+        RunLoop.main.run()
+        exit(1)
+    }
     Task { await CompanionLive.run(remainingOnly: CommandLine.arguments.contains("--edge-cases-only")) }
     dispatchMain()
 }
