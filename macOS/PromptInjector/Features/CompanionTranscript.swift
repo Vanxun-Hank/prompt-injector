@@ -194,7 +194,7 @@ private final class CompanionBlockView: FlippedView {
 
 @MainActor final class CompanionTranscript: FlippedView {
     let scroll = NSScrollView()
-    let bottomButton = companionIcon("arrow.down", "回到底部")
+    let bottomButton = CompanionCircleButton(.bottom)
     let earlierButton = ActionButton(title: "查看更早的消息", symbol: nil, target: nil, action: nil)
     private let document = FlippedView()
     private(set) var rows = [CompanionTurnView]()
@@ -218,7 +218,6 @@ private final class CompanionBlockView: FlippedView {
         document.addSubview(earlierButton)
         earlierButton.onPress = { [weak self] in self?.onAction?(.earlier) }
         bottomButton.isHidden = true
-        bottomButton.primary = true
         bottomButton.onPress = { [weak self] in self?.goToBottom() }
         addSubview(bottomButton)
     }
@@ -272,9 +271,10 @@ private final class CompanionBlockView: FlippedView {
         let oldY = scroll.documentVisibleRect.minY
         let pin = jump || (follow && !rows.contains(where: \.selected))
         scroll.frame = bounds
-        let pad: CGFloat = bounds.width < 440 ? 16 : 24
+        let pad: CGFloat = 16
         let width = max(1, scroll.contentSize.width - 2 * pad)
-        var y: CGFloat = 8
+        // The leading clearance scrolls out with the first message, never with the hover layer.
+        var y: CGFloat = 54
         if !earlierButton.isHidden {
             earlierButton.frame = .init(x: (bounds.width - 140) / 2, y: y, width: 140, height: 30)
             y += 38
@@ -285,7 +285,7 @@ private final class CompanionBlockView: FlippedView {
             y += height + 20
         }
         document.frame = .init(x: 0, y: 0, width: scroll.contentSize.width, height: max(y, scroll.contentSize.height))
-        bottomButton.frame = .init(x: (bounds.width - 34) / 2, y: bounds.height - 42, width: 34, height: 34)
+        bottomButton.frame = .init(x: (bounds.width - 34) / 2, y: bounds.height - 49, width: 34, height: 34)
         if pin && anchor == nil { goToBottom() }
         else {
             var target = oldY

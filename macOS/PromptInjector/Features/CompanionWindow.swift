@@ -78,6 +78,8 @@ private final class CompanionPanel: NSPanel {
         ensureVisible()
         presentation.show(window)
         NSApp.activate(ignoringOtherApps: true)
+        let point = surface.convert(window.mouseLocationOutsideOfEventStream, from: nil)
+        surface.setPointerInside(surface.bounds.contains(point), animated: false)
         surface.focus()
         DiagnosticLog.shared.write(.pageChanged, fields: .init(stage: "companion-show"))
     }
@@ -86,6 +88,7 @@ private final class CompanionPanel: NSPanel {
         guard let window else { return }
         remember()
         presentation.hide(window)
+        surface.setPointerInside(false, animated: false)
         DiagnosticLog.shared.write(.pageChanged, fields: .init(stage: "companion-hide"))
     }
 
@@ -141,16 +144,20 @@ private final class CompanionPanel: NSPanel {
     private let model: CompanionModel
     let transcript = CompanionTranscript()
     let library = CompanionLibraryView()
-    let sendButton = companionIcon("arrow.up", "发送")
+    let sendButton = CompanionCircleButton(.send)
     let historyButton = companionIcon("clock.arrow.circlepath", "历史对话")
     let memoryButton = companionIcon("brain", "个人记忆")
     let newButton = companionIcon("square.and.pencil", "新对话")
-    let closeButton = companionIcon("xmark", "收起")
+    let closeButton = companionIcon("xmark.circle.fill", "收起")
     let backButton = companionIcon("chevron.left", "返回")
     private let header = DragHeader()
+    private let overlay = NSVisualEffectView()
+    private var tracking: NSTrackingArea?
+    private var pointerInside = false
+    private var showsTools: Bool { pointerInside || NSWorkspace.shared.isVoiceOverEnabled }
     private let logo = LogoView()
     private let heading = Theme.label("", size: 15, weight: .medium)
-    private let composer = SurfaceView(color: Theme.band.withAlphaComponent(0.75), radius: 16, border: Theme.border)
+    let composer = SurfaceView(color: NSColor(white: 1, alpha: 0.075), radius: 16, border: nil)
     private let document = TextDocument()
     var input: NSTextView { document.text }
     private let placeholder = Theme.label("输入消息", size: 15, color: Theme.secondary)
@@ -169,8 +176,18 @@ private final class CompanionPanel: NSPanel {
     init(model: CompanionModel) {
         self.model = model
         super.init(frame: .zero)
-        [heading, logo, header, transcript, composer, placeholder, document.scroll, library, historyButton,
-         memoryButton, newButton, backButton, closeButton, sendButton, error, dismiss].forEach(addSubview)
+        overlay.material = .headerView
+        overlay.blendingMode = .withinWindow
+        overlay.state = .active
+        overlay.wantsLayer = true
+        overlay.layer?.backgroundColor = Theme.shell.withAlphaComponent(0.24).cgColor
+        [transcript, composer, placeholder, document.scroll, library, overlay, heading, header, logo,
+         historyButton, memoryButton, newButton, backButton, closeButton, sendButton, error, dismiss].forEach(addSubview)
+        closeButton.ink = Theme.secondary
+        newButton.ink = Theme.secondary
+        for button in [historyButton, memoryButton, closeButton, newButton] {
+            button.symbolConfiguration = .init(pointSize: 13, weight: .medium)
+        }
         finishOutline()
         input.isEditable = true; input.isRichText = false; input.importsGraphics = false
         input.font = .systemFont(ofSize: 15)
@@ -183,7 +200,6 @@ private final class CompanionPanel: NSPanel {
             name: NSTextStorage.didProcessEditingNotification, object: input.textStorage)
         input.setAccessibilityLabel("输入消息")
         error.lineBreakMode = .byTruncatingTail
-        sendButton.primary = true
         sendButton.onPress = { [weak self] in self?.submit() }
         newButton.onPress = { [weak self] in self?.startNew() }
         closeButton.onPress = { [weak self] in self?.onClose?() }
@@ -202,11 +218,46 @@ private final class CompanionPanel: NSPanel {
     }
     required init?(coder: NSCoder) { fatalError() }
 
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking { removeTrackingArea(tracking) }
+        let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self)
+        addTrackingArea(area)
+        tracking = area
+    }
+
+    override func mouseEntered(with event: NSEvent) { setPointerInside(true) }
+    override func mouseExited(with event: NSEvent) { setPointerInside(false) }
+
+    func setPointerInside(_ value: Bool, animated: Bool = true) {
+        guard pointerInside != value else { return }
+        pointerInside = value
+        showHeader(animated: animated)
+    }
+
+    // The hover controls float over the same viewport. A moving pointer must
+    // never resize the text, invalidate a selection or alter the scroll anchor.
+    private func showHeader(animated: Bool) {
+        let visible = compact || browsing || showsTools
+        overlay.isHidden = compact
+        newButton.isHidden = browsing
+        let views: [NSView] = [overlay, header, closeButton, newButton]
+        let opacity: CGFloat = visible ? 1 : 0
+        for view in views where view.alphaValue != opacity {
+            if animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+                NSAnimationContext.runAnimationGroup { context in
+                    context.duration = 0.12
+                    view.animator().alphaValue = opacity
+                }
+            } else { view.alphaValue = opacity }
+        }
+    }
+
     var composerHeight: CGFloat {
         let width = max(1, bounds.width - (compact ? 36 : 64))
         let height = input.attributedString().boundingRect(with: .init(width: width, height: 2048),
                                                            options: [.usesLineFragmentOrigin, .usesFontLeading]).height
-        return 96 + min(72, max(0, ceil(height) - 22)) + (model.state.error == nil ? 0 : 26)
+        return (compact ? 96 : 90) + min(72, max(0, ceil(height) - 22)) + (model.state.error == nil ? 0 : 26)
     }
 
     func refresh() {
@@ -239,12 +290,10 @@ private final class CompanionPanel: NSPanel {
         updatePlaceholder()
         backButton.isHidden = !browsing
         logo.isHidden = browsing
-        heading.isHidden = compact
-        if !browsing { heading.stringValue = state.history.first(where: { $0.id == state.sessionID })?.title ?? "" }
-        for button in [newButton, historyButton, memoryButton] {
-            button.isHidden = browsing
-            button.isEnabled = !state.busy
-        }
+        heading.isHidden = !browsing
+        for button in [historyButton, memoryButton] { button.isHidden = browsing }
+        for button in [newButton, historyButton, memoryButton] { button.isEnabled = !state.busy }
+        showHeader(animated: false)
         let warning = state.error
         error.stringValue = warning ?? ""
         error.toolTip = warning
@@ -257,7 +306,7 @@ private final class CompanionPanel: NSPanel {
 
     private func updateSend() {
         let streaming = model.state.streaming
-        sendButton.icon(streaming ? "stop.fill" : "arrow.up", streaming ? "停止生成" : "发送")
+        sendButton.display(streaming ? .stop : .send)
         sendButton.isEnabled = !model.state.busy && (streaming || (!input.hasMarkedText() &&
             !input.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
     }
@@ -343,31 +392,31 @@ private final class CompanionPanel: NSPanel {
         super.layout()
         let width = bounds.width, height = bounds.height
         guard width >= 260, height >= 80 else { return }
-        let pad: CGFloat = width < 440 ? 16 : 24
-        let top: CGFloat = compact ? 0 : 52
         let warning: CGFloat = error.isHidden ? 0 : 26
-        let barHeight = compact ? height : min(composerHeight, 96 + max(0, (height - 300) * 0.4) + warning)
-        let bottom: CGFloat = height - 46
-        header.frame = compact ? .init(x: 0, y: bottom, width: width, height: 46)
-                               : .init(x: 0, y: 0, width: width, height: top)
-        let tools = compact ? bottom : 8
-        logo.frame = .init(x: pad, y: tools + 5, width: 26, height: 26)
-        historyButton.frame = .init(x: compact ? pad + 38 : width - pad - 150, y: tools, width: 36, height: 36)
-        memoryButton.frame = .init(x: historyButton.frame.maxX + 2, y: tools, width: 36, height: 36)
-        newButton.frame = .init(x: memoryButton.frame.maxX + 2, y: tools, width: 36, height: 36)
-        closeButton.frame = .init(x: width - pad - 36, y: tools, width: 36, height: 36)
-        backButton.frame = .init(x: pad - 4, y: tools, width: 36, height: 36)
-        Theme.placeLine(heading, in: .init(x: pad + 39, y: 0, width: max(0, width - pad * 2 - (browsing ? 84 : 197)), height: top))
-        library.frame = .init(x: 0, y: top, width: width, height: max(0, height - top - warning))
-        composer.frame = .init(x: 12, y: height - barHeight - 12, width: width - 24, height: barHeight)
-        let inset: CGFloat = compact ? 18 : 26
+        let composerHeight = min(self.composerHeight, 90 + max(0, (height - 300) * 0.4) + warning)
+        composer.frame = .init(x: 16, y: height - composerHeight - 16, width: width - 32, height: composerHeight)
+        let edge: CGFloat = compact ? 0 : 16
+        let toolsY = height - edge - 46
+        let inset: CGFloat = compact ? 18 : 32
+        overlay.frame = .init(x: 0, y: 0, width: width, height: 40)
+        header.frame = compact ? .init(x: 0, y: toolsY, width: width, height: 46) : overlay.frame
+        logo.frame = .init(x: edge + 14, y: toolsY + 8, width: 20, height: 20)
+        historyButton.frame = .init(x: edge + 42, y: toolsY, width: 36, height: 36)
+        memoryButton.frame = .init(x: historyButton.frame.maxX, y: toolsY, width: 36, height: 36)
+        newButton.frame = .init(x: compact ? memoryButton.frame.maxX : width - 38,
+                                y: compact ? toolsY : 2, width: 36, height: 36)
+        closeButton.frame = .init(x: browsing ? width - 42 : compact ? width - 88 : 4,
+                                  y: compact ? toolsY : 2, width: 36, height: 36)
+        backButton.frame = .init(x: 6, y: 2, width: 36, height: 36)
+        Theme.placeLine(heading, in: .init(x: 48, y: 0, width: width - 96, height: 40))
+        library.frame = .init(x: 0, y: 40, width: width, height: height - 40 - warning)
         let inputTop = (compact ? 0 : composer.frame.minY) + 14
-        sendButton.frame = .init(x: width - pad - (compact ? 78 : 34), y: compact ? bottom : bottom - 8, width: 36, height: 36)
-        let inputBottom = sendButton.frame.minY - 4 - warning
+        sendButton.frame = .init(x: width - edge - (compact ? 48 : 41), y: toolsY + 2, width: 32, height: 32)
+        let inputBottom = toolsY - warning
         document.scroll.frame = .init(x: inset, y: inputTop, width: width - 2 * inset, height: max(22, inputBottom - inputTop))
         Theme.placeLine(placeholder, in: .init(x: inset, y: inputTop, width: width - 2 * inset, height: 20))
         error.frame = .init(x: inset, y: browsing ? height - 26 : inputBottom, width: width - 2 * inset - 30, height: 22)
         dismiss.frame = .init(x: error.frame.maxX, y: error.frame.minY, width: 24, height: 22)
-        transcript.frame = .init(x: 0, y: top, width: width, height: max(0, composer.frame.minY - top - 6))
+        transcript.frame = .init(x: 0, y: 0, width: width, height: max(0, composer.frame.minY - 4))
     }
 }

@@ -197,4 +197,52 @@ final class CompanionRenderingTests: XCTestCase {
             XCTAssertFalse(surface.sendButton.isEnabled)
         }
     }
+
+    @MainActor func testClassicOverlayNeverMovesTranscriptOrComposer() throws {
+        let model = CompanionModel()
+        let view = CompanionSurface(model: model)
+        view.frame = .init(x: 0, y: 0, width: 360, height: 500)
+        let text = String(repeating: "可滚动内容\n", count: 52)
+        let turn = CompanionTurn(sessionID: "s", id: "t", attemptID: "a", prompt: "probe的中文", answer: text, status: .completed)
+        model.state = .init(sessionID: "s", turns: [turn])
+        view.layoutSubtreeIfNeeded()
+        XCTAssertEqual(view.composer.frame, .init(x: 16, y: 394, width: 328, height: 90))
+        XCTAssertEqual(view.transcript.frame.minY, 0)
+        let scroll = view.transcript.scroll
+        scroll.contentView.scroll(to: .init(x: 0, y: 128))
+        scroll.reflectScrolledClipView(scroll.contentView)
+        let offset = scroll.documentVisibleRect.origin
+        let transcript = view.transcript.frame
+        let composer = view.composer.frame
+        for entered in [true, false, true] {
+            view.setPointerInside(entered, animated: false)
+            view.layoutSubtreeIfNeeded()
+            XCTAssertEqual(view.closeButton.alphaValue, entered || NSWorkspace.shared.isVoiceOverEnabled ? 1 : 0)
+            XCTAssertEqual(view.closeButton.frame.midY, 20)
+            XCTAssertEqual(view.newButton.alphaValue, view.closeButton.alphaValue)
+            XCTAssertGreaterThan(view.newButton.frame.minX, view.closeButton.frame.maxX)
+            XCTAssertEqual(scroll.documentVisibleRect.origin, offset)
+            XCTAssertEqual(view.transcript.frame, transcript)
+            XCTAssertEqual(view.composer.frame, composer)
+            XCTAssertTrue(composer.contains(view.historyButton.frame))
+            XCTAssertTrue(composer.contains(view.memoryButton.frame))
+        }
+        let send = view.sendButton
+        XCTAssertEqual(send.frame.size, .init(width: 32, height: 32))
+        XCTAssertEqual(composer.maxX - send.frame.midX, 25)
+        XCTAssertEqual(composer.maxY - send.frame.midY, 28)
+        XCTAssertFalse(send.isEnabled)
+        model.state.draft = "问题"
+        XCTAssertEqual(send.glyph, .send)
+        XCTAssertTrue(send.isEnabled)
+        model.state.turns[0].status = .streaming
+        XCTAssertEqual(send.glyph, .stop)
+        XCTAssertTrue(send.isEnabled)
+        model.state.turns[0].status = .completed
+        XCTAssertEqual(send.glyph, .send)
+        XCTAssertFalse(view.transcript.bottomButton.isHidden)
+        XCTAssertEqual(composer.minY - view.transcript.bottomButton.frame.midY, 36)
+        view.transcript.bottomButton.onPress?()
+        XCTAssertTrue(view.transcript.bottomButton.isHidden)
+    }
 }
