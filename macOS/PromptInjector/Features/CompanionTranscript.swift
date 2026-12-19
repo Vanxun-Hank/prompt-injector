@@ -190,7 +190,8 @@ private final class CompanionBlockView: FlippedView {
         let h = max(22, ceil(size.height) + 2)
         bubble.frame = .init(x: width - w - 24, y: 0, width: w + 24, height: h + 12)
         question.frame = .init(x: 12, y: 6, width: w, height: h)
-        var y = bubble.frame.maxY + 28
+        let startsWithTitle = turn.map { CompanionMarkdown.startsWithHeading($0.answer) } ?? false
+        var y = bubble.frame.maxY + (startsWithTitle ? 52 : 28)
         for (index, block) in blocks.enumerated() {
             if index > 0 { y += 6 }
             let height = block.measure(width)
@@ -213,6 +214,7 @@ private final class CompanionBlockView: FlippedView {
     let bottomButton = CompanionCircleButton(.bottom)
     let earlierButton = ActionButton(title: "查看更早的消息", symbol: nil, target: nil, action: nil)
     private let document = FlippedView()
+    private let fade = CAGradientLayer()
     private(set) var rows = [CompanionTurnView]()
     private var active: String?
     private var follow = true
@@ -225,6 +227,13 @@ private final class CompanionBlockView: FlippedView {
         super.init(frame: frame)
         scroll.hasVerticalScroller = true
         scroll.scrollerStyle = .overlay
+        scroll.verticalScroller?.controlSize = .small
+        scroll.wantsLayer = true
+        fade.startPoint = .init(x: 0.5, y: 0)
+        fade.endPoint = .init(x: 0.5, y: 1)
+        fade.colors = [NSColor.black.cgColor, NSColor.black.cgColor, NSColor.clear.cgColor]
+        fade.actions = ["bounds": NSNull(), "position": NSNull(), "locations": NSNull()]
+        scroll.layer?.mask = fade
         scroll.drawsBackground = false
         scroll.documentView = document
         scroll.contentView.postsBoundsChangedNotifications = true
@@ -287,6 +296,8 @@ private final class CompanionBlockView: FlippedView {
         let oldY = scroll.documentVisibleRect.minY
         let pin = jump || (follow && !rows.contains(where: \.selected))
         scroll.frame = bounds
+        fade.frame = scroll.bounds
+        fade.locations = [0, NSNumber(value: Double(max(0, 1 - 24 / bounds.height))), 1]
         let pad: CGFloat = 16
         let width = max(1, scroll.contentSize.width - 2 * pad)
         // The leading clearance scrolls out with the first message, never with the hover layer.
@@ -298,7 +309,7 @@ private final class CompanionBlockView: FlippedView {
         for row in rows {
             let height = row.measure(width)
             row.frame = .init(x: pad, y: y, width: width, height: height)
-            y += height + 20
+            y += height + 28
         }
         document.frame = .init(x: 0, y: 0, width: scroll.contentSize.width, height: max(y, scroll.contentSize.height))
         bottomButton.frame = .init(x: (bounds.width - 34) / 2, y: bounds.height - 49, width: 34, height: 34)
