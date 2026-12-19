@@ -39,7 +39,17 @@ enum CompanionAction: Equatable, Sendable {
     case dismissError
 }
 @MainActor final class CompanionModel {
-    var state = CompanionState() { didSet { changed?() } }
+    var state = CompanionState() {
+        didSet {
+            changed?()
+            // Streaming glyphs never invalidate the management list or its editor.
+            if state.busy != oldValue.busy || state.error != oldValue.error ||
+                state.sessionID != oldValue.sessionID || state.history != oldValue.history || state.memories != oldValue.memories {
+                libraryChanged?(state)
+            }
+        }
+    }
+    var libraryChanged: ((CompanionState) -> Void)?
     var changed: (() -> Void)?
     var perform: (CompanionAction) -> Void = { _ in }
 }

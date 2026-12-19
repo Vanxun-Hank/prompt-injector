@@ -33,7 +33,8 @@ extension AppDelegate {
             view.layoutSubtreeIfNeeded()
             window.displayIfNeeded()
         }
-        func capture(_ name: String) async {
+        func capture(_ name: String, target: NSWindow? = nil) async {
+            let window = target ?? window
             guard captures else { return }
             let label = "companion-" + name
             var captured = false
@@ -67,7 +68,7 @@ extension AppDelegate {
             window.sendEvent(event)
         }
         func replace(_ text: String, in editor: NSTextView) {
-            window.makeFirstResponder(editor)
+            editor.window?.makeFirstResponder(editor)
             editor.string = text
             editor.setSelectedRange(NSRange(location: text.utf16.count, length: 0))
             editor.didChangeText()
@@ -167,6 +168,7 @@ extension AppDelegate {
               transcript.rows.last?.answerViews.first?.selectedRange() == selection)
         let offeredReturn = !transcript.bottomButton.isHidden
         transcript.bottomButton.performClick(nil)
+        try? await Task.sleep(for: .milliseconds(420))
         check("return-to-bottom", offeredReturn && clip.bounds.maxY >= clip.documentRect.maxY - 2)
         view.sendButton.performClick(nil)
         check("stop", events.last == .stop)
@@ -189,18 +191,26 @@ extension AppDelegate {
         check("new-session", events.last == .newSession)
         model.state = CompanionState(history: [history])
         await settle()
-        view.historyButton.performClick(nil)
+        let manager = ManagementWindowController(library: PromptLibrary(entries: []))
+        guard let managerWindow = manager.window else { return checks }
+        defer { managerWindow.orderOut(nil) }
+        manager.root.companion.bind(model)
+        var restored = false
+        manager.root.companion.resume = { restored = true }
+        panel.hide()
+        manager.show()
+        manager.root.chats.performClick(nil)
         await settle()
-        await capture("history")
-        view.library.historyButtons.first?.performClick(nil)
+        await capture("history", target: managerWindow)
+        manager.root.companion.content.historyButtons.first?.performClick(nil)
         model.state = CompanionState(sessionID: history.id, turns: [turn], history: [history])
         await settle()
-        check("history-switch", events.last == .open(history.id) && view.library.isHidden &&
+        check("history-switch", events.last == .open(history.id) && restored && manager.root.chats.selected &&
               transcript.rows.first?.turn == turn)
-        view.memoryButton.performClick(nil)
+        manager.root.memories.performClick(nil)
         await settle()
+        let library = manager.root.companion.content
         let preference = "阅读论文时优先使用中英对照。"
-        let library = view.library
         events.removeAll()
         library.importButton.performClick(nil)
         replace(preference, in: library.editor)
@@ -209,7 +219,7 @@ extension AppDelegate {
         library.importButton.performClick(nil)
         replace(preference, in: library.editor)
         await settle()
-        await capture("memory")
+        await capture("memory", target: managerWindow)
         library.saveButton.performClick(nil)
         check("memory-import", events == [.importMemory(preference)])
         let memory = CompanionMemory(id: "qa-preference", text: preference)

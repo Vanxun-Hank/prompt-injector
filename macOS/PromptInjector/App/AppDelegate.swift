@@ -105,7 +105,15 @@ import Carbon
         guard let controller else { return }
         if controller.isPresented { controller.hide(animated: false) }
         hideCompanion()
-        if management == nil { management = ManagementWindowController(library: controller.launcher.library) }
+        if management == nil {
+            let manager = ManagementWindowController(library: controller.launcher.library)
+            management = manager
+            manager.requestCompanion = { [weak self] in self?.loadConversation() }
+            manager.root.companion.resume = { [weak self, weak manager] in
+                guard manager?.root.page == .companion, manager?.window?.isVisible == true else { return }
+                self?.toggleCompanion()
+            }
+        }
         let window = management?.window
         let minimized = window?.isMiniaturized == true
         DiagnosticLog.shared.write(.managementOpened, fields: .init(stage: minimized ? "restore" : "show"))
@@ -368,11 +376,24 @@ extension AppDelegate {
     @objc private func toggleCompanion() {
         guard !terminationInProgress else { return }
         if let controller, controller.isPresented { controller.hide(animated: false) }
-        if let companion {
-            companion.toggle()
+        if let conversation {
+            presentConversation(conversation)
             return
         }
         wantsCompanion.toggle()
+        loadConversation()
+    }
+
+    private func presentConversation(_ runtime: CompanionCoordinator) {
+        if companion == nil { companion = CompanionWindowController(model: runtime.model) }
+        companion?.toggle()
+    }
+
+    private func loadConversation() {
+        if let conversation {
+            management?.root.companion.bind(conversation.model)
+            return
+        }
         guard loadingConversation == nil else { return }
         loadingConversation = Task { @MainActor in
             defer { self.loadingConversation = nil }
@@ -385,11 +406,11 @@ extension AppDelegate {
                 let runtime = CompanionCoordinator(store: store, api: service, log: .shared, autoSchedule: !isolated)
                 try await runtime.restore()
                 conversation = runtime
-                let panel = CompanionWindowController(model: runtime.model)
-                companion = panel
-                if wantsCompanion && !terminationInProgress { panel.toggle() }
+                if management?.root.page == .companion { management?.root.companion.bind(runtime.model) }
+                if wantsCompanion && !terminationInProgress { presentConversation(runtime) }
             } catch {
                 DiagnosticLog.shared.write(.companionFailed, level: .error, fields: .init(stage: "open"))
+                management?.root.companion.loadFailed(CompanionCoordinator.message(for: error))
                 guard wantsCompanion && !terminationInProgress else { return }
                 wantsCompanion = false
                 let alert = NSAlert()

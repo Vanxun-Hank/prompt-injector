@@ -1,6 +1,6 @@
 import AppKit
 
-/// History and personal memory share one page inside the panel. Edits stay separate from the chat draft.
+/// Reusable list/edit content for the two management pages. Never placed in the chat panel.
 @MainActor final class CompanionLibraryView: FlippedView, NSTextViewDelegate {
     enum Page { case history, memories }
     private enum Mode { case list, write, confirmDelete, conflict }
@@ -27,6 +27,7 @@ import AppKit
     private(set) var memoryButtons = [ActionButton]()
     private(set) var page = Page.history
     var onAction: ((CompanionAction) -> Void)?
+    private(set) var pageTitle = ""
     var onTitle: ((String) -> Void)?
     var editing: Bool { mode != .list }
     var defaultFocus: NSResponder { editing ? editor : list }
@@ -100,19 +101,20 @@ import AppKit
         saveButton.ink = nil
         switch mode {
         case .list:
-            onTitle?(page == .history ? "历史对话" : "个人记忆")
+            pageTitle = page == .history ? "历史对话" : "个人记忆"
             refreshRows()
         case .write:
-            onTitle?(item == nil ? "导入记忆" : "编辑记忆")
+            pageTitle = item == nil ? "导入记忆" : "编辑记忆"
             saveButton.textOnly(item == nil ? "确认导入" : "保存")
         case .confirmDelete:
-            onTitle?("删除这条记忆？")
+            pageTitle = "删除这条记忆？"
             saveButton.textOnly("删除"); saveButton.ink = Theme.error
         case .conflict:
-            onTitle?("记忆冲突")
+            pageTitle = "记忆冲突"
             editor.string = "原有记忆\n" + (item?.text ?? "") + "\n\n新建议\n" + (item?.conflict ?? "")
             saveButton.textOnly("使用新建议"); cancelButton.textOnly("保留原有")
         }
+        onTitle?(pageTitle)
         editor.setSelectedRange(.init(location: 0, length: 0))
         textDocument.scroll.contentView.scroll(to: .zero)
         empty.isHidden = editing || !historyButtons.isEmpty || !memoryButtons.isEmpty
@@ -161,7 +163,7 @@ import AppKit
         historyButtons.removeAll(); memoryButtons.removeAll()
         func button(_ title: String) -> ActionButton {
             let row = ActionButton(title: title, symbol: nil, target: nil, action: nil)
-            row.titleInsets = 12; row.toolTip = title
+            row.titleInsets = 16; row.toolTip = title
             row.setAccessibilityLabel(title)
             document.addSubview(row)
             return row
@@ -191,21 +193,102 @@ import AppKit
 
     override func layout() {
         super.layout()
-        let inset: CGFloat = bounds.width < 440 ? 16 : 24
-        let width = max(1, bounds.width - 2 * inset)
+        // Hidden management destinations are installed before the first layout pass.
+        // Insetting an empty rectangle gives CGRect.null, not a usable scroll frame.
+        guard bounds.width > 24, bounds.height > 76 else { return }
+        let width = bounds.width
         let rows = historyButtons + memoryButtons
-        let bottom = bounds.height - 52
-        list.frame = .init(x: inset, y: 0, width: width, height: max(1, importButton.isHidden ? bounds.height - 12 : bottom - 8))
+        let bottom = bounds.height - 40
+        list.frame = .init(x: 0, y: 0, width: width, height: max(1, importButton.isHidden ? bounds.height - 12 : bottom - 8))
         document.frame = .init(x: 0, y: 0, width: width, height: max(list.bounds.height, CGFloat(rows.count) * 48))
         for (i, row) in rows.enumerated() {
             row.frame = .init(x: 0, y: CGFloat(i) * 48, width: width, height: 44)
         }
-        empty.frame = .init(x: inset, y: list.frame.midY - 12, width: width, height: 24)
-        field.frame = .init(x: inset, y: 0, width: width, height: max(1, bottom - 12))
+        empty.frame = .init(x: 0, y: list.frame.midY - 12, width: width, height: 24)
+        field.frame = .init(x: 0, y: 0, width: width, height: max(1, bottom - 12))
         textDocument.scroll.frame = field.bounds.insetBy(dx: 12, dy: 12)
-        saveButton.frame = .init(x: bounds.width - inset - 100, y: bottom, width: 100, height: 36)
+        saveButton.frame = .init(x: width - 100, y: bottom, width: 100, height: 36)
         importButton.frame = saveButton.frame
         cancelButton.frame = .init(x: saveButton.frame.minX - 98, y: bottom, width: 90, height: 36)
-        deleteButton.frame = .init(x: inset, y: bottom, width: 36, height: 36)
+        deleteButton.frame = .init(x: 0, y: bottom, width: 36, height: 36)
+    }
+}
+
+/// One state source, two independent destinations. Switching tabs must not
+/// destroy an unsaved memory edit or make a chat stream rebuild the sidebar.
+@MainActor final class CompanionManagementView: FlippedView {
+    private let heading = Theme.label("", size: 26, weight: .medium)
+    private let error = Theme.label("", size: 13, color: Theme.error)
+    private let history = CompanionLibraryView(frame: .zero)
+    private let memories = CompanionLibraryView(frame: .zero)
+    private weak var model: CompanionModel?
+    private var pendingOpen: String?
+    private(set) var page: CompanionLibraryView.Page = .history
+    var content: CompanionLibraryView { page == .history ? history : memories }
+    var resume: (() -> Void)?
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        [heading, error, history, memories].forEach(addSubview)
+        error.lineBreakMode = .byTruncatingTail
+        history.display(.history, state: .init())
+        memories.display(.memories, state: .init())
+        for section in [history, memories] {
+            section.onTitle = { [weak self, weak section] title in
+                guard let self, section === self.content else { return }
+                self.heading.stringValue = title
+                self.loadFailed("")
+            }
+            section.onAction = { [weak self] action in
+                guard let self, let model = self.model, !model.state.busy else { return }
+                if case let .open(id) = action { self.pendingOpen = id }
+                model.perform(action)
+            }
+        }
+        select(.history)
+        memories.importButton.isEnabled = false
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    func select(_ destination: CompanionLibraryView.Page) {
+        page = destination
+        history.isHidden = page != .history
+        memories.isHidden = page != .memories
+        heading.stringValue = content.pageTitle
+        loadFailed("")
+        if let model { content.apply(model.state) }
+        if !isHiddenOrHasHiddenAncestor { window?.makeFirstResponder(content.defaultFocus) }
+    }
+
+    func bind(_ model: CompanionModel) {
+        if self.model !== model {
+            self.model?.libraryChanged = nil
+            self.model = model
+            model.libraryChanged = { [weak self] state in self?.apply(state) }
+        }
+        apply(model.state)
+    }
+
+    func loadFailed(_ message: String) {
+        error.stringValue = message
+        error.toolTip = message
+        error.isHidden = message.isEmpty
+    }
+
+    private func apply(_ state: CompanionState) {
+        history.apply(state)
+        memories.apply(state)
+        if !state.busy { loadFailed(state.error ?? "") }
+        guard !state.busy, let requested = pendingOpen else { return }
+        pendingOpen = nil
+        guard page == .history, state.sessionID == requested, state.error == nil else { return }
+        resume?()
+    }
+
+    override func layout() {
+        super.layout()
+        heading.frame = NSRect(x: 0, y: 36, width: bounds.width, height: 38)
+        error.frame = NSRect(x: 0, y: 78, width: bounds.width, height: 20)
+        content.frame = NSRect(x: 0, y: 108, width: bounds.width, height: max(1, bounds.height - 140))
     }
 }

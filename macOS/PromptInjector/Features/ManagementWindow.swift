@@ -24,7 +24,8 @@ final class SidebarItem: ActionButton {
         let color = category.map { Theme.categoryColor($0, in: categories) } ?? (selected ? Theme.text : Theme.secondary)
         if let category {
             DesignAssets.categoryDot(category, in: categories).draw(in: NSRect(x: 2, y: bounds.midY - 13.5, width: 27, height: 27), from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
-        } else if let asset, let image = DesignAssets.image(asset) {
+        } else if let asset, let image = DesignAssets.image(asset) ?? NSImage(systemSymbolName: asset, accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(paletteColors: [Theme.text])) {
             // SVG icons retain the Figma viewBox; tint is applied by AppKit at draw time.
             image.draw(in: NSRect(x: 12, y: bounds.midY - 9, width: 18, height: 18), from: .zero, operation: .sourceOver, fraction: selected ? 1 : 0.68, respectFlipped: true, hints: nil)
         }
@@ -57,13 +58,16 @@ final class SearchBox: InputSurface {
 }
 
 @MainActor final class ManagementRoot: FlippedView {
-    enum Page { case library, editor, statistics, experience, weekly }
+    enum Page { case library, editor, statistics, experience, weekly, companion }
     var page: Page = .library { didSet { if oldValue != page { PageTransition.fade(self, duration: page == .library ? 0.14 : 0.18) }; needsLayout = true } }
     let sidebar = SurfaceView(color: Theme.shell, radius: 0, border: nil)
     let logo = LogoView(frame: .zero)
     let brand = Theme.label("Prompt Injector", size: 15, weight: .semibold)
     let all = SidebarItem("全部内容", asset: "Grid"), stats = SidebarItem("使用统计", asset: "Chart")
     let weekly = SidebarItem("每周精选", asset: "WeeklyDigest")
+    let chats = SidebarItem("历史对话", asset: "clock.arrow.circlepath")
+    let memories = SidebarItem("个人记忆", asset: "brain")
+    let companion = CompanionManagementView(frame: .zero)
     let weeklyView = WeeklyPicksView(frame: .zero)
     let categoryLabel = Theme.label("分类", size: 11, color: Theme.tertiary)
     private(set) var categoryItems: [SidebarItem] = []
@@ -111,8 +115,8 @@ final class SearchBox: InputSurface {
     let footer = Theme.label(size: 11, color: Theme.tertiary)
     override init(frame: NSRect) {
         super.init(frame: frame); wantsLayer = true; layer?.backgroundColor = Theme.canvas.cgColor; layer?.cornerRadius = 20; layer?.masksToBounds = true
-        [sidebar, title, subtitle, band, libraryView, weeklyView, footer, backButton].forEach(addSubview)
-        [logo, brand, all, weekly, stats, sidebarRule, categoryLabel, lowerRule, shortcut].forEach(sidebar.addSubview)
+        [sidebar, title, subtitle, band, libraryView, weeklyView, companion, footer, backButton].forEach(addSubview)
+        [logo, brand, all, weekly, stats, chats, memories, sidebarRule, categoryLabel, lowerRule, shortcut].forEach(sidebar.addSubview)
         sidebar.addSubview(categoryScroll); categoryScroll.drawsBackground = false
         categoryScroll.hasVerticalScroller = true; categoryScroll.scrollerStyle = .overlay; categoryScroll.documentView = categoryBody
         [search, newButton, gridButton, listButton, statusDot, statusLabel, requiredLabel, cancelButton, saveButton].forEach(band.addSubview)
@@ -135,8 +139,10 @@ final class SearchBox: InputSurface {
         Theme.placeLine(brand, in: NSRect(x: 62, y: 40, width: 140, height: 32))
         all.frame = NSRect(x: 20, y: 90, width: 176, height: 40); weekly.frame = NSRect(x: 20, y: 138, width: 176, height: 40)
         stats.frame = NSRect(x: 20, y: 186, width: 176, height: 40)
-        sidebarRule.frame = NSRect(x: 20, y: 235, width: 176, height: 1); categoryLabel.frame = NSRect(x: 20, y: 247, width: 176, height: 18)
-        categoryScroll.frame = NSRect(x: 10, y: 273, width: 196, height: max(0, h - 345))
+        chats.frame = NSRect(x: 20, y: 234, width: 176, height: 40)
+        memories.frame = NSRect(x: 20, y: 282, width: 176, height: 40)
+        sidebarRule.frame = NSRect(x: 20, y: 331, width: 176, height: 1); categoryLabel.frame = NSRect(x: 20, y: 343, width: 176, height: 18)
+        categoryScroll.frame = NSRect(x: 10, y: 369, width: 196, height: max(0, h - 441))
         categoryBody.frame = NSRect(x: 0, y: 0, width: 196, height: CGFloat(categoryItems.count) * 49)
         for (i, item) in categoryItems.enumerated() { item.frame = NSRect(x: 10, y: CGFloat(i) * 49, width: 176, height: 44) }
         lowerRule.frame = NSRect(x: 20, y: h - 60, width: 176, height: 1)
@@ -155,7 +161,9 @@ final class SearchBox: InputSurface {
         dashboard?.frame = NSRect(x: 216, y: 0, width: w - 216, height: h)
         footer.frame = NSRect(x: 248, y: h - 52, width: main, height: 20)
         let editing = page == .editor, statistics = page == .statistics, readingWeekly = page == .weekly
-        [title, subtitle, band, footer].forEach { $0.isHidden = statistics || readingWeekly }
+        [title, subtitle, band, footer].forEach { $0.isHidden = statistics || readingWeekly || page == .companion }
+        companion.isHidden = page != .companion
+        companion.frame = NSRect(x: 248, y: 0, width: main, height: h)
         weeklyView.isHidden = !readingWeekly
         weeklyView.frame = NSRect(x: 248, y: 0, width: main, height: h)
         [search, newButton].forEach { $0.isHidden = editing }
@@ -400,6 +408,7 @@ final class ManagementSummaryCell: NSTableCellView {
     private var counts: [PromptCategory] = []
     private(set) var isSaving = false
     private var searchWork: DispatchWorkItem?
+    var requestCompanion: (() -> Void)?
     private var statisticsPending = false
     private var draftWork: DispatchWorkItem?
     private var afterSave: (() -> Void)?
@@ -486,6 +495,8 @@ final class ManagementSummaryCell: NSTableCellView {
             window.setFrameOrigin(NSPoint(x: visible.midX - window.frame.width / 2, y: visible.midY - window.frame.height / 2))
         }
         root.all.onPress = { [weak self] in self?.showLibrary(category: nil) }
+        root.chats.onPress = { [weak self] in self?.showCompanion(.history) }
+        root.memories.onPress = { [weak self] in self?.showCompanion(.memories) }
         root.weekly.onPress = { [weak self] in self?.showWeekly() }
         root.stats.onPress = { [weak self] in self?.showStatistics() }
         root.newButton.onPress = { [weak self] in self?.newExperience() }
@@ -571,7 +582,9 @@ final class ManagementSummaryCell: NSTableCellView {
         updateSidebar(); refreshLibrary(preserveScroll: false)
     }
     private func updateSidebar() {
-        root.all.selected = root.page != .statistics && root.page != .weekly && selectedCategory == nil
+        root.chats.selected = root.page == .companion && root.companion.page == .history
+        root.memories.selected = root.page == .companion && root.companion.page == .memories
+        root.all.selected = root.page != .companion && root.page != .statistics && root.page != .weekly && selectedCategory == nil
         root.weekly.selected = root.page == .weekly
         root.stats.selected = root.page == .statistics
         for item in root.categoryItems { item.selected = item.category == selectedCategory }
@@ -928,6 +941,27 @@ final class ManagementSummaryCell: NSTableCellView {
         }
         updateSidebar()
     }
+    func showCompanion(_ destination: CompanionLibraryView.Page) {
+        guard !isSaving else { return }
+        if experience != nil { finishExperience { [weak self] in self?.showCompanion(destination) }; return }
+        cancelGeneration()
+        if root.page == .editor, root.editor?.hasChanges == true {
+            persistDraft { [weak self] success in
+                guard success, let self else { return }
+                self.root.editor = nil
+                self.showCompanion(destination)
+            }
+            return
+        }
+        selectedCategory = nil
+        navigationGeneration += 1
+        root.page = .companion
+        root.companion.select(destination)
+        updateSidebar()
+        requestCompanion?()
+        DiagnosticLog.shared.write(.companionStage, fields: .init(stage: destination == .history ? "management-history" : "management-memory"))
+    }
+
     func showWeekly() {
         guard !isSaving else { return }
         if experience != nil { finishExperience { [weak self] in self?.showWeekly() }; return }
@@ -1004,7 +1038,7 @@ final class ManagementSummaryCell: NSTableCellView {
     }
     private func setSaving(_ saving: Bool) {
         root.saveButton.isEnabled = !saving; root.cancelButton.isEnabled = !saving
-        ([root.all, root.stats] + root.categoryItems).forEach { $0.isEnabled = !saving }
+        ([root.all, root.stats, root.chats, root.memories] + root.categoryItems).forEach { $0.isEnabled = !saving }
         root.editor?.setEditingEnabled(!saving)
         root.libraryView.navigationEnabled = !saving; root.backButton.isEnabled = !saving
     }
