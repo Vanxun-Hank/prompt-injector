@@ -30,8 +30,8 @@ private final class CompanionPanel: NSPanel {
     private var sizes = [true: NSSize(width: 440, height: 96), false: NSSize(width: 440, height: 520)]
     private let key = "companion.window.v1"
 
-    init(model: CompanionModel) {
-        surface = CompanionSurface(model: model)
+    init(model: CompanionModel, voice: CompanionVoice? = nil) {
+        surface = CompanionSurface(model: model, voice: voice)
         let panel = CompanionPanel(contentRect: .init(origin: .zero, size: sizes[true]!),
             styleMask: [.borderless, .resizable], backing: .buffered, defer: false)
         panel.title = "Companion"
@@ -86,6 +86,7 @@ private final class CompanionPanel: NSPanel {
 
     func hide() {
         guard let window else { return }
+        surface.voice.cancel()
         remember()
         presentation.hide(window)
         surface.setPointerInside(false, animated: false)
@@ -96,7 +97,8 @@ private final class CompanionPanel: NSPanel {
     func windowDidMove(_ notification: Notification) { remember() }
     func windowDidResize(_ notification: Notification) {
         guard !updating, let window else { return }
-        sizes[compact] = window.frame.size
+        if compact && surface.voice.active { sizes[true]?.width = window.frame.width }
+        else { sizes[compact] = window.frame.size }
         remember()
     }
     func windowDidChangeScreen(_ notification: Notification) { ensureVisible() }
@@ -115,7 +117,8 @@ private final class CompanionPanel: NSPanel {
 
     private func resize(compact next: Bool, minimumHeight: CGFloat) {
         guard !updating, let window else { return }
-        if compact == next, !next || window.frame.height == max(sizes[true]!.height, minimumHeight) { return }
+        let target = surface.voice.active ? minimumHeight : max(sizes[true]!.height, minimumHeight)
+        if compact == next, !next || window.frame.height == target { return }
         compact = next
         updateFrame(anchor: window.frame)
         remember()
@@ -128,13 +131,19 @@ private final class CompanionPanel: NSPanel {
         updating = true
         defer { updating = false }
         let visible = screen.visibleFrame
-        let minSize = compact ? CompanionGeometry.compactMinimum : CompanionGeometry.minimum
+        let voiceBar = compact && surface.voice.active
+        var minSize = compact ? CompanionGeometry.compactMinimum : CompanionGeometry.minimum
+        if voiceBar { minSize.height = surface.composerHeight }
         let maxSize = compact ? CompanionGeometry.compactMaximum : CompanionGeometry.maximum
         window.minSize = NSSize(width: min(minSize.width, visible.width), height: min(minSize.height, visible.height))
-        window.maxSize = NSSize(width: min(maxSize.width, visible.width), height: min(maxSize.height, visible.height))
+        window.maxSize = NSSize(width: min(maxSize.width, visible.width), height: min(voiceBar ? minSize.height : maxSize.height, visible.height))
         var size = sizes[compact]!
         if compact { size.height = max(size.height, surface.composerHeight) }
-        let frame = CompanionGeometry.centered(size, on: anchor, visible: visible, compact: compact)
+        var frame = CompanionGeometry.centered(size, on: anchor, visible: visible, compact: compact)
+        if voiceBar {
+            frame.size.height = window.minSize.height
+            frame.origin.y = min(visible.maxY - frame.height, max(visible.minY, anchor.midY - frame.height / 2))
+        }
         if window.frame != frame { window.setFrame(frame, display: true) }
     }
 }
@@ -144,6 +153,12 @@ private final class CompanionPanel: NSPanel {
     private let model: CompanionModel
     let transcript = CompanionTranscript()
     let sendButton = CompanionCircleButton(.send)
+    let voice: CompanionVoice
+    let microphone = companionIcon("mic", "语音输入")
+    let cancelVoice = companionIcon("xmark", "取消语音输入")
+    let indicator = VoiceIndicator(frame: .zero)
+    private var voiceError: String?
+    private var warning: String? { voice.active ? nil : voiceError ?? model.state.error }
     let newButton = companionIcon("square.and.pencil", "新对话")
     let closeButton = companionIcon("xmark.circle.fill", "收起")
     private let header = DragHeader()
@@ -165,8 +180,10 @@ private final class CompanionPanel: NSPanel {
     private let draftUndo = UndoManager()
     func undoManager(for view: NSTextView) -> UndoManager? { draftUndo }
 
-    init(model: CompanionModel) {
+    init(model: CompanionModel, voice: CompanionVoice? = nil) {
         self.model = model
+        let voice = voice ?? CompanionVoice()
+        self.voice = voice
         super.init(frame: .zero)
         overlay.material = .headerView
         overlay.blendingMode = .withinWindow
@@ -174,7 +191,7 @@ private final class CompanionPanel: NSPanel {
         overlay.wantsLayer = true
         overlay.layer?.backgroundColor = Theme.shell.withAlphaComponent(0.24).cgColor
         [transcript, composer, overlay, header, placeholder, document.scroll,
-         newButton, closeButton, sendButton, error, dismiss].forEach(addSubview)
+         newButton, closeButton, microphone, cancelVoice, indicator, sendButton, error, dismiss].forEach(addSubview)
         closeButton.ink = Theme.secondary
         newButton.ink = Theme.secondary
         finishOutline()
@@ -189,10 +206,33 @@ private final class CompanionPanel: NSPanel {
             name: NSTextStorage.didProcessEditingNotification, object: input.textStorage)
         input.setAccessibilityLabel("输入消息")
         error.lineBreakMode = .byTruncatingTail
+        microphone.symbolConfiguration = .init(pointSize: 16, weight: .medium)
+        microphone.onPress = { [weak self] in self?.beginVoice() }
+        cancelVoice.onPress = { [weak self] in self?.voice.cancel() }
+        cancelVoice.isHidden = true
+        indicator.isHidden = true
+        voice.onLevel = { [weak self] in self?.indicator.push($0) }
+        voice.onChange = { [weak self] in
+            guard let self else { return }
+            self.indicator.display(self.voice.phase)
+            self.refresh()
+            if !self.voice.active, self.window?.isKeyWindow == true { self.focus() }
+        }
+        voice.onFailure = { [weak self] failure in self?.voiceError = failure.message }
+        voice.onText = { [weak self] text in
+            guard let self, !self.model.state.busy, !self.input.hasMarkedText() else { return }
+            let end = NSRange(location: self.input.string.utf16.count, length: 0)
+            self.input.insertText(text, replacementRange: end)
+            self.input.scrollRangeToVisible(self.input.selectedRange())
+        }
         sendButton.onPress = { [weak self] in self?.submit() }
         newButton.onPress = { [weak self] in self?.startNew() }
         closeButton.onPress = { [weak self] in self?.onClose?() }
-        dismiss.onPress = { [weak self] in self?.model.perform(.dismissError) }
+        dismiss.onPress = { [weak self] in
+            guard let self else { return }
+            if self.voiceError != nil { self.voiceError = nil; self.refresh() }
+            else { self.model.perform(.dismissError) }
+        }
         transcript.onAction = { [weak self] in self?.model.perform($0) }
         model.changed = { [weak self] in self?.refresh() }
     }
@@ -220,7 +260,7 @@ private final class CompanionPanel: NSPanel {
     private func showHeader(animated: Bool) {
         overlay.isHidden = compact
         let views: [NSView] = [overlay, header, closeButton, newButton]
-        let opacity: CGFloat = showsTools ? 1 : 0
+        let opacity: CGFloat = showsTools && !(voice.active && compact) ? 1 : 0
         for view in views where view.alphaValue != opacity {
             if animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
                 NSAnimationContext.runAnimationGroup { context in
@@ -231,17 +271,29 @@ private final class CompanionPanel: NSPanel {
         }
     }
 
+    private func beginVoice() {
+        guard !voice.active, !model.state.busy, !model.state.streaming, !input.hasMarkedText() else { return }
+        voiceError = nil
+        voice.begin()
+    }
+
     var composerHeight: CGFloat {
+        if voice.active { return 56 }
         let width = max(1, bounds.width - (compact ? 106 : 64))
         let height = input.attributedString().boundingRect(with: .init(width: width, height: 2048),
                                                            options: [.usesLineFragmentOrigin, .usesFontLeading]).height
-        return (compact ? 96 : 90) + min(72, max(0, ceil(height) - 22)) + (model.state.error == nil ? 0 : 26)
+        return (compact ? 96 : 90) + min(72, max(0, ceil(height) - 22)) + (warning == nil ? 0 : 26)
     }
 
     func refresh() {
         let state = model.state
         let switched = last.sessionID != state.sessionID
         let sent = state.turns.last?.id != last.turns.last?.id
+        if switched || sent { voiceError = nil }
+        if voice.active && (switched || sent || state.busy || state.streaming || state.draft != last.draft) {
+            voice.cancel()
+            return
+        }
         if !editingDraft, (switched || sent || last.draft != state.draft), input.string != state.draft {
             if !input.hasMarkedText() {
                 input.string = state.draft
@@ -249,7 +301,10 @@ private final class CompanionPanel: NSPanel {
             }
         }
         if switched || sent { draftUndo.removeAllActions() }
-        if !input.hasMarkedText(), input.isEditable == state.busy { input.isEditable = !state.busy }
+        let editable = !state.busy && !voice.active
+        if !input.hasMarkedText(), input.isEditable != editable { input.isEditable = editable }
+        document.scroll.isHidden = voice.active
+        cancelVoice.isHidden = !voice.active
         if switched || state.turns != last.turns || state.busy != last.busy || state.hasEarlier != last.hasEarlier {
             transcript.apply(state)
         }
@@ -260,7 +315,6 @@ private final class CompanionPanel: NSPanel {
         updatePlaceholder()
         newButton.isEnabled = !state.busy
         showHeader(animated: false)
-        let warning = state.error
         error.stringValue = warning ?? ""
         error.toolTip = warning
         error.isHidden = warning == nil; dismiss.isHidden = warning == nil
@@ -272,12 +326,19 @@ private final class CompanionPanel: NSPanel {
 
     private func updateSend() {
         let streaming = model.state.streaming
+        microphone.isHidden = voice.active || streaming
+        microphone.isEnabled = !model.state.busy && !input.hasMarkedText()
         sendButton.display(streaming ? .stop : .send)
+        let label = voice.active ? "结束录音并转写" : streaming ? "停止生成" : "发送"
+        sendButton.setAccessibilityLabel(label)
+        sendButton.toolTip = label
+        if voice.active { sendButton.isEnabled = voice.phase == .listening; return }
         sendButton.isEnabled = !model.state.busy && (streaming || (!input.hasMarkedText() &&
             !input.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
     }
 
     private func submit() {
+        if voice.active { voice.confirm(); return }
         guard !model.state.busy, !input.hasMarkedText() else { return }
         if model.state.streaming { model.perform(.stop); return }
         let text = input.string
@@ -290,7 +351,7 @@ private final class CompanionPanel: NSPanel {
     }
 
     private func updatePlaceholder() {
-        placeholder.isHidden = (input.textStorage?.length ?? 0) > 0
+        placeholder.isHidden = voice.active || (input.textStorage?.length ?? 0) > 0
     }
 
     func textDidChange(_ notification: Notification) {
@@ -305,19 +366,30 @@ private final class CompanionPanel: NSPanel {
 
     private func startNew() {
         guard !model.state.busy, !input.hasMarkedText() else { return }
+        voice.cancel()
         model.perform(.newSession)
         refresh()
         focus()
     }
 
     func focus() {
-        window?.makeFirstResponder(input)
+        window?.makeFirstResponder(voice.active ? nil : input)
     }
 
     func routeKey(_ event: NSEvent) -> Bool {
         guard event.type == .keyDown,
               (window?.firstResponder as? NSTextInputClient)?.hasMarkedText() != true else { return false }
         let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        if voice.active {
+            if (flags.isEmpty && event.keyCode == 53) || (flags == .command && event.charactersIgnoringModifiers == ".") {
+                voice.cancel()
+                return true
+            }
+            if [36, 76].contains(event.keyCode) {
+                if flags.isEmpty && !event.isARepeat { voice.confirm() }
+                return true
+            }
+        }
         if flags == .command {
             switch event.charactersIgnoringModifiers?.lowercased() {
             case ".": if model.state.streaming { model.perform(.stop) }; return true
@@ -342,7 +414,7 @@ private final class CompanionPanel: NSPanel {
     override func layout() {
         super.layout()
         let width = bounds.width, height = bounds.height
-        guard width >= 260, height >= 80 else { return }
+        guard width >= 260, height >= (voice.active ? 56 : 80) else { return }
         let warning: CGFloat = error.isHidden ? 0 : 26
         let composerHeight = min(self.composerHeight, max(142 + warning, height - 152))
         composer.frame = .init(x: 16, y: height - composerHeight - 16, width: width - 32, height: composerHeight)
@@ -357,6 +429,13 @@ private final class CompanionPanel: NSPanel {
         closeButton.frame = .init(x: compact ? width - 78 : 4, y: 2, width: 36, height: 36)
         let inputTop = (compact ? 0 : composer.frame.minY) + 14
         sendButton.frame = .init(x: width - edge - (compact ? 48 : 41), y: toolsY + 2, width: 32, height: 32)
+        microphone.frame = sendButton.frame.offsetBy(dx: -42, dy: 0)
+        if voice.active {
+            let bar = compact ? bounds : composer.frame
+            sendButton.frame.origin.y = bar.midY - 16
+            cancelVoice.frame = .init(x: bar.minX + (compact ? 16 : 9), y: bar.midY - 16, width: 32, height: 32)
+            indicator.frame = bar.insetBy(dx: 54, dy: 0)
+        }
         let inputBottom = toolsY - warning
         let usable = width - (compact ? 106 : 64)
         document.scroll.frame = .init(x: inset, y: inputTop, width: usable, height: max(22, inputBottom - inputTop))

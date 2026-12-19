@@ -10,7 +10,22 @@ import AppKit
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         _ = NSApplication.shared
         let model = CompanionModel()
-        let panel = CompanionWindowController(model: model)
+        let voice = CompanionVoice(start: { FixtureClip() }, recognize: { _ in
+            try await Task.sleep(for: .seconds(30))
+            return "示例"
+        })
+        let panel = CompanionWindowController(model: model, voice: voice)
+        func listen() throws {
+            voice.begin()
+            let deadline = Date(timeIntervalSinceNow: 1)
+            while voice.phase == .requesting && Date() < deadline {
+                RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01))
+            }
+            guard voice.phase == .listening else { throw CocoaError(.featureUnsupported) }
+            for level: Float in [0.4, 0.8, 0.5, 0.3, 0.6, 0.5, 0.2, 0.4, 0.25] {
+                voice.onLevel?(level)
+            }
+        }
         let surface = panel.surface
         guard let window = panel.window else { throw CocoaError(.featureUnsupported) }
         func shot(_ name: String, source: NSView? = nil) throws {
@@ -30,6 +45,10 @@ import AppKit
         let memories = [CompanionMemory(id: "m", text: "阅读论文时优先中英对照。")]
         model.state = CompanionState(sessionID: "one", history: history, memories: memories)
         try shot("bar")
+        try listen()
+        try shot("bar-listening")
+        voice.cancel()
+        guard window.frame.height == 96 else { throw CocoaError(.featureUnsupported) }
         model.state.draft = "probe 的中文"
         try shot("bar-ready")
         surface.setPointerInside(true, animated: false)
@@ -49,6 +68,11 @@ import AppKit
         try shot("cleared")
         window.setContentSize(CompanionGeometry.minimum)
         try shot("minimum")
+        try listen()
+        try shot("listening")
+        voice.confirm()
+        try shot("transcribing")
+        voice.cancel()
         window.setContentSize(.init(width: 560, height: 620))
         turn.answer += "\n\n```swift\nlet window = NSWindow()\n```\n\n| English | 中文 |\n| --- | --- |\n| open | 打开 |"
         model.state.turns = [turn]
@@ -188,4 +212,11 @@ import AppKit
         print("offscreen samples=\(readings.count) initialBytes=\(readings[0]) lastBytes=\(readings.last!) peakBytes=\(peak)")
         guard !panel.isPresented, peak > 0, peak <= 1_000_000_000 else { throw CocoaError(.featureUnsupported) }
     }
+}
+
+
+@MainActor private final class FixtureClip: VoiceCapture {
+    func level() -> Float? { 0.4 }
+    func finish() throws -> Data { Data([1]) }
+    func discard() {}
 }

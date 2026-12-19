@@ -181,6 +181,7 @@ import Carbon
         if terminationInProgress { return .terminateCancel }
         guard let library = applicationLibrary else { return .terminateNow }
         terminationInProgress = true
+        companion?.surface.voice.cancel()
         DiagnosticLog.shared.write(.appStopping, fields: .init(stage: "drain-library"))
         let finish: (Bool) -> Void = { [weak self] saved in
             guard let self else { return }
