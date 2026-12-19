@@ -55,6 +55,7 @@ struct CompanionCompaction: Sendable {
     let boundary: String?  // previous last summarized turn ID
     let previous: String
     let turns: [CompanionTurn] // complete turns to fold into summary
+    var attemptID: String = ""
 }
 struct CompanionBatch: Sendable {
     let dream: Bool
