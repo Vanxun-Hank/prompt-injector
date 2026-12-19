@@ -27,6 +27,16 @@ extension CompanionStoreTests {
         XCTAssertEqual(reopened.first?.version, 2)
     }
 
+    func testSpecificPreferenceCannotFollowTranslationIntoUnrelatedSubject() async throws {
+        let store = try CompanionStore(url: url)
+        try await store.memory(.importMemory("翻译论文时提供中英对照"))
+        let session = try await newSession(store)
+        try await completed(store, session, "翻译论文")
+        let menu = try await store.start(sessionID: session, prompt: "翻译这个菜单", retry: false)
+        let context = try await store.context(for: menu, budget: 1000)
+        XCTAssertTrue(context.memories.isEmpty)
+    }
+
     func testRejectedMemoryHasNoPartialWrites() async throws {
         let store = try CompanionStore(url: url)
         try await store.memory(.importMemory("Answer in English"))

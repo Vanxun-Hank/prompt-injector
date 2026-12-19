@@ -46,24 +46,34 @@ extension CompanionStore {
                                           previous: summary, turns: turns, attemptID: turn.attemptID)
             return .init(job: job)
         }
-        let query = turn.prompt + "\n" + (turns.last?.prompt ?? "")
+        let followsUp = ["继续", "再来", "上一个", "上文", "刚才", "continue", "same as before"]
+            .contains(where: turn.prompt.lowercased().hasPrefix)
+        let query = followsUp ? turn.prompt + "\n" + (turns.last?.prompt ?? "") : turn.prompt
         return .init(summary: summary, history: turns, memories: try preferences(for: query))
     }
 
     // Keep broad defaults. Narrow common conditional preferences to their subject matter.
-    private func preferences(for query: String) throws -> [CompanionMemory] {
+    static func subjects(_ text: String) -> Set<Int> {
         let scopes = [
             ["论文", "文献", "学术", "paper", "academic", "journal", "abstract"],
             ["代码", "编程", "写程序", "code", "programming", "swift", "python"],
             ["邮件", "电邮", "email", "e-mail"],
-            ["翻译", "译文", "翻成", "translate", "translation"]
+            ["菜单", "menu"]
         ]
-        let current = query.lowercased()
+        let content = text.lowercased()
+        return Set(scopes.indices.filter { scopes[$0].contains(where: content.contains) })
+    }
+
+    private func preferences(for query: String) throws -> [CompanionMemory] {
+        let translation = ["翻译", "译文", "翻成", "translate", "translation"]
+        let current = Self.subjects(query)
+        let translating = translation.contains(where: query.lowercased().contains)
         var available = 12_000
         return try memories().compactMap { memory in
             let content = memory.text.lowercased()
-            let topics = scopes.filter { tags in tags.contains(where: content.contains) }
-            guard topics.isEmpty || topics.contains(where: { $0.contains(where: current.contains) }),
+            let topics = Self.subjects(content)
+            guard topics.isEmpty || !topics.isDisjoint(with: current),
+                  translating || !translation.contains(where: content.contains),
                   memory.text.utf8.count <= available else { return nil }
             available -= memory.text.utf8.count
             return CompanionMemory(id: memory.id, text: memory.text, version: memory.version)
