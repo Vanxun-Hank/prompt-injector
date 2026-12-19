@@ -1,5 +1,22 @@
 import AppKit
 
+if CommandLine.arguments.contains("--import-qwen-key-file") {
+    guard !ReviewSession.isolated, CommandLine.arguments.count == 3,
+          CommandLine.arguments[1] == "--import-qwen-key-file" else { exit(2) }
+    do {
+        try QwenCredential.install(host: CommandLine.arguments[2])
+        DiagnosticLog.shared.write(.credentialSaved, fields: .init(stage: "qwen-keychain"))
+        DiagnosticLog.shared.flush()
+        print("Qwen credential verified. Temporary file cleared.")
+        exit(0)
+    } catch {
+        DiagnosticLog.shared.write(.credentialFailed, fields: .init(stage: "qwen-keychain"))
+        DiagnosticLog.shared.flush()
+        fputs("Qwen import failed. Check the file, host and existing Keychain item.\n", stderr)
+        exit(1)
+    }
+}
+
 if CommandLine.arguments.contains("--import-deepseek-key-file") {
     fputs("DeepSeek key import is retired. Configure an OpenAI key in the app.\n", stderr)
     exit(2)

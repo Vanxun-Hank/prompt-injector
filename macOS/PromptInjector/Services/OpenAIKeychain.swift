@@ -47,7 +47,18 @@ enum OpenAIKeychain {
     }
 }
 
-private enum APIKeychain {
+enum APIKeychain {
+    static func addIfAbsent(_ value: Data, service: String) throws {
+        var item = query(service: service)
+        item[kSecValueData as String] = value
+        item[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        let context = LAContext()
+        context.interactionNotAllowed = true
+        item[kSecUseAuthenticationContext as String] = context
+        let status = SecItemAdd(item as CFDictionary, nil)
+        guard status == errSecSuccess || status == errSecDuplicateItem else { throw GenerationFailure.keychain(status) }
+    }
+
     private static func query(service: String) -> [String: Any] {
         [kSecClass as String: kSecClassGenericPassword,
          kSecAttrService as String: service,
