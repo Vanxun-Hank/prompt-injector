@@ -8,7 +8,9 @@ enum CompanionMarkdown {
         case table([[String]])
     }
 
-    static func blocks(_ markdown: String) -> [Block] {
+    static let tableRowHeight: CGFloat = 42
+
+    static func blocks(_ markdown: String, streaming: Bool = false) -> [Block] {
         let lines = markdown.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
         var result: [Block] = [], paragraph: [String] = []
         func flush() {
@@ -31,6 +33,8 @@ enum CompanionMarkdown {
                 while i < lines.count {
                     let candidate = lines[i].trimmingCharacters(in: .whitespaces)
                     if candidate.hasPrefix(fence), candidate.allSatisfy({ $0 == marker }) { break }
+                    // A closing fence can arrive one character at a time.
+                    if streaming, i == lines.count - 1, !candidate.isEmpty, fence.hasPrefix(candidate) { break }
                     i += 1
                 }
                 result.append(.code(language: language, body: lines[start..<i].joined(separator: "\n")))
@@ -41,12 +45,21 @@ enum CompanionMarkdown {
                 var rows = [table]
                 i += 2
                 while i < lines.count, lines[i].contains("|") {
-                    let next = cells(lines[i])
+                    var next = cells(lines[i])
+                    if streaming, i == lines.count - 1, next.count < table.count {
+                        next += Array(repeating: "", count: table.count - next.count)
+                    }
                     guard next.count == table.count else { break }
                     rows.append(next)
                     i += 1
                 }
                 result.append(.table(rows))
+            } else if streaming, stripped.hasPrefix("|"), stripped.count > 1,
+                      i + 1 == lines.count || (i + 2 == lines.count && lines[i+1].allSatisfy({ "|:- ".contains($0) })) {
+                // A provisional header remains in place until the separator and cells arrive.
+                flush()
+                result.append(.table([cells(line)]))
+                break
             } else {
                 if !paragraph.isEmpty || !stripped.isEmpty { paragraph.append(line) }
                 i += 1
@@ -92,11 +105,13 @@ enum CompanionMarkdown {
                 row.map { inline($0, size: 14, prominent: index == 0) }
             }
             let style = NSMutableParagraphStyle()
-            style.minimumLineHeight = 26
+            style.minimumLineHeight = tableRowHeight
+            style.maximumLineHeight = tableRowHeight
             style.tabStops = []
             var x: CGFloat = 0
             for column in (cells.first ?? []).indices {
-                x += 24 + ceil(cells.map { $0[column].size().width }.max() ?? 0)
+                let natural = 24 + ceil(cells.map { $0[column].size().width }.max() ?? 0)
+                x += max(column == 0 && cells[0].count == 2 ? 106 : 0, natural)
                 style.addTabStop(NSTextTab(textAlignment: .left, location: x))
             }
             for (i, row) in cells.enumerated() {
@@ -106,17 +121,17 @@ enum CompanionMarkdown {
                     result.append(value)
                 }
             }
-            result.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: result.length))
+            result.addAttributes([.paragraphStyle: style, .baselineOffset: 11], range: NSRange(location: 0, length: result.length))
             return result
         case let .text(body):
             let result = NSMutableAttributedString()
             // Markdown uses blank lines as paragraph separators. TextKit would charge
             // a full line for each one, then add another gap next to a code/table block.
             let normal = NSMutableParagraphStyle()
-            normal.minimumLineHeight = 24
+            normal.minimumLineHeight = 23
             normal.lineBreakMode = .byWordWrapping
             let paragraph = normal.mutableCopy() as! NSMutableParagraphStyle
-            paragraph.paragraphSpacingBefore = 9
+            paragraph.paragraphSpacingBefore = 15
             var separated = false
             for source in body.components(separatedBy: "\n") {
                 if source.allSatisfy(\.isWhitespace) {
@@ -130,14 +145,28 @@ enum CompanionMarkdown {
                 if isHeading { text.removeFirst(level + 1) }
                 let spaces = text.prefix(while: { $0 == " " })
                 let line = text.dropFirst(spaces.count)
-                if line.hasPrefix("- ") || line.hasPrefix("* ") || line.hasPrefix("+ ") {
-                    text = spaces + "• " + line.dropFirst(2)
+                let bullet = line.hasPrefix("- ") || line.hasPrefix("* ") || line.hasPrefix("+ ")
+                let number = line.prefix(while: { $0.isNumber })
+                let ordered = !number.isEmpty && line.dropFirst(number.count).hasPrefix(". ")
+                var style = separated ? paragraph : normal
+                if bullet || ordered {
+                    let item = normal.mutableCopy() as! NSMutableParagraphStyle
+                    let offset = CGFloat(min(8, spaces.count)) * 5
+                    item.firstLineHeadIndent = (bullet ? 9 : 6) + offset
+                    item.headIndent = 27 + offset
+                    item.paragraphSpacing = 4
+                    if separated { item.paragraphSpacingBefore = 7 }
+                    style = item
+                    text = bullet ? "• " + line.dropFirst(2) : String(line)
                 }
-                let run = inline(text, size: isHeading ? (level <= 2 ? 18 : 16) : 15, prominent: isHeading)
+                let run = inline(text, size: isHeading ? (level <= 2 ? 17 : 15) : 14, prominent: isHeading)
                 let start = result.length
                 result.append(run)
-                result.addAttribute(.paragraphStyle, value: separated ? paragraph : normal,
-                                    range: NSRange(location: start, length: run.length))
+                if bullet && run.length >= 2 {
+                    let left = run.attributedSubstring(from: NSRange(location: 0, length: 2)).size().width
+                    result.addAttribute(.kern, value: max(0, 18 - left), range: NSRange(location: start + 1, length: 1))
+                }
+                result.addAttribute(.paragraphStyle, value: style, range: NSRange(location: start, length: run.length))
                 separated = false
             }
             return result

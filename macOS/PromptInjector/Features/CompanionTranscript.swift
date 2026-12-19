@@ -23,6 +23,7 @@ private func copyMessage(_ string: String, using button: ActionButton, label: St
 private final class CompanionBlockView: FlippedView {
     let text = ReviewSession.textView()
     private let horizontal = NSScrollView()
+    private let dividers = CAShapeLayer()
     private let codeCopy = companionIcon("doc.on.doc", "复制代码")
     private let language = Theme.label("", size: 12, color: Theme.secondary)
     private var block: CompanionMarkdown.Block?
@@ -49,6 +50,11 @@ private final class CompanionBlockView: FlippedView {
         horizontal.autohidesScrollers = true
         wantsLayer = true
         layer?.cornerRadius = 10
+        dividers.strokeColor = NSColor(white: 1, alpha: 0.16).cgColor
+        dividers.lineWidth = 1
+        dividers.fillColor = nil
+        dividers.actions = ["path": NSNull(), "hidden": NSNull()]
+        layer?.addSublayer(dividers)
         [horizontal, codeCopy, language].forEach(addSubview)
         codeCopy.onPress = { [weak self] in
             guard let self, case let .code(_, body) = self.block else { return }
@@ -74,7 +80,8 @@ private final class CompanionBlockView: FlippedView {
         horizontal.isHidden = !line
         if case .code = next { codeCopy.isHidden = false } else { codeCopy.isHidden = true }
         language.isHidden = codeCopy.isHidden
-        layer?.backgroundColor = line ? Theme.shell.withAlphaComponent(0.64).cgColor : nil
+        layer?.backgroundColor = codeCopy.isHidden ? nil : Theme.shell.withAlphaComponent(0.64).cgColor
+        if case .table = next { dividers.isHidden = false } else { dividers.isHidden = true }
         block = next
         text.textStorage?.setAttributedString(value)
         if selected.length > 0, NSMaxRange(selected) <= value.length { text.setSelectedRange(selected) }
@@ -85,7 +92,7 @@ private final class CompanionBlockView: FlippedView {
         if width == measuredWidth { return measuredHeight }
         measuredWidth = width
         let isWide = !horizontal.isHidden
-        let inset: CGFloat = isWide ? 12 : 0
+        let inset: CGFloat = codeCopy.isHidden ? 0 : 12
         let top: CGFloat = codeCopy.isHidden ? inset : 36
         let usable = max(1, width - inset * 2)
         let content = text.attributedString()
@@ -98,6 +105,15 @@ private final class CompanionBlockView: FlippedView {
             Theme.placeLine(language, in: NSRect(x: 12, y: 0, width: max(0, width - 56), height: 36))
             horizontal.frame = NSRect(x: inset, y: top, width: usable, height: height + 6)
         }
+        if case let .table(rows) = block {
+            let path = CGMutablePath()
+            for row in rows.indices.dropFirst() {
+                let y = CGFloat(row) * CompanionMarkdown.tableRowHeight - 0.5
+                path.move(to: .init(x: 0, y: y))
+                path.addLine(to: .init(x: width, y: y))
+            }
+            dividers.path = path
+        }
         measuredHeight = top + height + inset + (isWide ? 6 : 0)
         return measuredHeight
     }
@@ -107,7 +123,7 @@ private final class CompanionBlockView: FlippedView {
     let copyButton = companionIcon("doc.on.doc", "复制回答")
     let retryButton = companionIcon("arrow.clockwise", "重新生成")
     let question = ReviewSession.textView()
-    private let bubble = SurfaceView(color: Theme.selection, radius: 15, border: nil)
+    private let bubble = SurfaceView(color: NSColor(white: 1, alpha: 0.105), radius: 16, border: nil)
     private let note = Theme.label("", size: 13, color: Theme.secondary)
     private var blocks = [CompanionBlockView]()
     var answerViews: [NSTextView] { blocks.map(\.text) }
@@ -139,10 +155,10 @@ private final class CompanionBlockView: FlippedView {
         retryButton.isEnabled = !busy
         guard value != turn else { return }
         if turn?.prompt != value.prompt {
-            question.textStorage?.setAttributedString(Theme.body(value.prompt, size: 15, lineHeight: 23))
+            question.textStorage?.setAttributedString(Theme.body(value.prompt, size: 14, lineHeight: 20))
         }
         turn = value
-        let parsed = value.answer.isEmpty ? [] : CompanionMarkdown.blocks(value.answer)
+        let parsed = value.answer.isEmpty ? [] : CompanionMarkdown.blocks(value.answer, streaming: value.status == .streaming)
         while blocks.count > parsed.count { blocks.removeLast().removeFromSuperview() }
         for (i, block) in parsed.enumerated() {
             if i == blocks.count {
@@ -171,10 +187,10 @@ private final class CompanionBlockView: FlippedView {
         let size = question.attributedString().boundingRect(with: CGSize(width: maxWidth, height: 10_000_000),
                                                            options: [.usesLineFragmentOrigin, .usesFontLeading])
         let w = min(maxWidth, max(12, ceil(size.width) + 2))
-        let h = max(23, ceil(size.height) + 2)
-        bubble.frame = .init(x: width - w - 24, y: 0, width: w + 24, height: h + 14)
-        question.frame = .init(x: 12, y: 7, width: w, height: h)
-        var y = bubble.frame.maxY + 14
+        let h = max(22, ceil(size.height) + 2)
+        bubble.frame = .init(x: width - w - 24, y: 0, width: w + 24, height: h + 12)
+        question.frame = .init(x: 12, y: 6, width: w, height: h)
+        var y = bubble.frame.maxY + 28
         for (index, block) in blocks.enumerated() {
             if index > 0 { y += 6 }
             let height = block.measure(width)
@@ -186,7 +202,7 @@ private final class CompanionBlockView: FlippedView {
             note.frame = .init(x: 0, y: y, width: width, height: max(20, ceil(size.height)))
             y = note.frame.maxY + 4
         }
-        copyButton.frame = .init(x: 0, y: y, width: 30, height: 30)
+        copyButton.frame = .init(x: -8, y: y, width: 30, height: 30)
         retryButton.frame = .init(x: copyButton.isHidden ? 0 : 34, y: y, width: 30, height: 30)
         return y + ((copyButton.isHidden && retryButton.isHidden) ? 0 : 30)
     }
