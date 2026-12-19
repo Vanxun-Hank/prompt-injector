@@ -245,4 +245,50 @@ final class CompanionRenderingTests: XCTestCase {
         view.transcript.bottomButton.onPress?()
         XCTAssertTrue(view.transcript.bottomButton.isHidden)
     }
+
+    @MainActor func testCompactBubbleHangingListAndTableRows() throws {
+        let view = CompanionTranscript(frame: .init(x: 0, y: 0, width: 360, height: 500))
+        let body = "## probe\n\n这个单词有不同词性。\n\n| 词性 | 中文意思 |\n|---|---|\n|名词 n.| 探针、探测器 |\n|动词 v.| 调查、探查 |\n\n- **probe packet**：探测包\n- **probe the network**：探测网络。"
+        view.apply(.init(sessionID: "s", turns: [
+            .init(sessionID: "s", id: "t", attemptID: "a", prompt: "probe的中文", answer: body, status: .completed)
+        ]))
+        view.layoutSubtreeIfNeeded()
+        let row = try XCTUnwrap(view.rows.first)
+        XCTAssertEqual(row.frame.minX, 16)
+        let bubble = try XCTUnwrap(row.question.superview)
+        XCTAssertEqual(row.bounds.maxX, bubble.frame.maxX)
+        XCTAssertEqual(bubble.frame.height, 34, accuracy: 1)
+        let table = try XCTUnwrap(row.answerViews.dropFirst().first)
+        let tableStyle = try XCTUnwrap(table.textStorage?.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle)
+        XCTAssertEqual(tableStyle.minimumLineHeight, 42)
+        XCTAssertEqual(tableStyle.tabStops.first?.location ?? 0, 106, accuracy: 3)
+        let list = try XCTUnwrap(row.answerViews.last?.textStorage)
+        let style = try XCTUnwrap(list.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle)
+        XCTAssertEqual(style.headIndent, 27)
+        XCTAssertEqual(style.minimumLineHeight, 23)
+        XCTAssertGreaterThan(style.paragraphSpacing, 0)
+        let font = try XCTUnwrap(list.attribute(.font, at: 2, effectiveRange: nil) as? NSFont)
+        XCTAssertEqual(font.pointSize, 14)
+        XCTAssertGreaterThan(NSFontManager.shared.weight(of: font), NSFontManager.shared.weight(of: .systemFont(ofSize: 14)))
+    }
+
+    @MainActor func testStreamKeepsPartialRowsInTheTableAndPartialFencesOutOfCode() throws {
+        let row = CompanionTurnView()
+        var turn = CompanionTurn(sessionID: "s", id: "r", attemptID: "a", prompt: "问题")
+        turn.answer = "| 词性 | 中文意思 |\n|---|---|\n| 名"
+        row.apply(turn, last: true, busy: false)
+        let table = try XCTUnwrap(row.answerViews.first)
+        XCTAssertEqual(row.answerViews.count, 1)
+        XCTAssertEqual(table.string, "词性\t中文意思\n名\t")
+        turn.answer += "词 | 探针 |"
+        row.apply(turn, last: true, busy: false)
+        XCTAssertTrue(row.answerViews.first === table)
+        XCTAssertEqual(table.string, "词性\t中文意思\n名词\t探针")
+        turn.answer += "\n\n```swift\nprint(0)\n``"
+        row.apply(turn, last: true, busy: false)
+        XCTAssertEqual(row.answerViews.last?.string, "print(0)")
+        turn.status = .cancelled
+        row.apply(turn, last: true, busy: false)
+        XCTAssertEqual(row.answerViews.last?.string, "print(0)\n``")
+    }
 }
