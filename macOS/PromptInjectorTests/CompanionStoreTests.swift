@@ -60,6 +60,24 @@ final class CompanionStoreTests: XCTestCase {
         XCTAssertEqual(resumed.turns.first?.status, .interrupted)
     }
 
+    func testExplicitInterruptionRetainsPartialAnswerAndRejectsLateCompletion() async throws {
+        let store = try CompanionStore(url: url)
+        let id = try await newSession(store)
+        var turn = try await store.start(sessionID: id, prompt: "question", retry: false)
+        turn.sequence = 1
+        turn.answer = "partial"
+        turn.status = .interrupted
+        let accepted = try await store.update(turn)
+        XCTAssertTrue(accepted)
+        var late = turn
+        late.sequence += 1
+        late.status = .completed
+        let result = try await store.update(late)
+        XCTAssertFalse(result)
+        let state = try await CompanionStore(url: url).state(limit: 2)
+        XCTAssertEqual(state.turns, [turn])
+    }
+
     func testInvalidUpdateAndStartLeavePreviousAttemptIntact() async throws {
         let store = try CompanionStore(url: url)
         let id = try await newSession(store)

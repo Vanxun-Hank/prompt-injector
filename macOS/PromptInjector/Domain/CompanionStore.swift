@@ -185,7 +185,7 @@ actor CompanionStore {
 
     func update(_ turn: CompanionTurn) throws -> Bool {
         try db.transaction("companion-update") {
-            guard turn.sequence > 0, turn.status != .interrupted else { return false }
+            guard turn.sequence > 0 else { return false }
             try db.execute("""
                 UPDATE turns SET answer=?1,sequence=?2,status=?3,error=?4
                 WHERE id=?5 AND session=?6 AND attempt=?7 AND prompt=?8 AND status='streaming'
