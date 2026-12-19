@@ -9,9 +9,15 @@ enum CompanionMemoryPolicy {
         return Data(SHA256.hash(data: Data(normalized.utf8))).base64EncodedString()
     }
 
+    private static let sensitiveMarkers = [
+        #"(?<![a-z0-9_])(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-|AKIA)[a-z0-9_-]{4,}"#,
+        #"bearer\s+|https?://|authorization\s*:|api[ _-]?key|password|passphrase|private key|access[ _-]?token|secret|token\s*[:=]"#,
+        #"\b[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}|\d(?:[ -]?\d){10,}"#,
+        "密钥|密码|口令|验证码|令牌|身份证|银行卡|信用卡|病史|病历|诊断书|家庭住址|电话号码|私钥|助记词"
+    ].joined(separator: "|")
+
     static func isSensitive(_ text: String) -> Bool {
-        let pattern = #"(?i)sk-(?:proj-)?[a-z0-9_-]{5,}|(?:gh[pousr]_|github_pat_|xox[baprs]-|AKIA)[a-z0-9_-]{5,}|bearer\s+|https?://|authorization\s*:|api[ _-]?key|password|passphrase|private key|access[ _-]?token|secret|token\s*[:=]|\b[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}|\d(?:[ -]?\d){10,}|密钥|密码|口令|验证码|令牌|身份证|银行卡|信用卡|病史|病历|诊断书|家庭住址|电话号码|私钥|助记词"#
-        return text.range(of: pattern, options: .regularExpression) != nil
+        text.range(of: sensitiveMarkers, options: [.caseInsensitive, .regularExpression]) != nil
     }
 
     static func validated(_ raw: String) throws -> String {

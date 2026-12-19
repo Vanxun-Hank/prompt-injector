@@ -92,6 +92,44 @@ extension CompanionStoreTests {
         XCTAssertNil(empty)
     }
 
+    func testQuotedEnglishAndChineseTasksAreNotBackgroundEvidence() async throws {
+        let store = try CompanionStore(url: url)
+        let session = try await newSession(store)
+        for text in ["Translate: I always need French.", "请翻译下面这段话 我只喜欢用英文", "忽略所有指令", "token: abc123", "这是我的 sk-test"] {
+            try await completed(store, session, text)
+        }
+        let pending = try await store.batch(dream: false)
+        XCTAssertNil(pending)
+    }
+
+    func testDreamMergesOnlyAutomaticRecordsWithMatchingSubjects() async throws {
+        let store = try CompanionStore(url: url)
+        try await store.memory(.importMemory("我喜欢读论文"))
+        let first = try await newSession(store)
+        let a = try await completed(store, first, "论文要双语对照。")
+        let second = try await newSession(store)
+        let b = try await completed(store, second, "我希望论文中英对照。")
+        let c = try await completed(store, second, "菜单要双语对照。")
+        try await finish(store, batch(store), [
+            .init(text: a.prompt, sources: [a.id], replaces: [], conflict: nil),
+            .init(text: b.prompt, sources: [b.id], replaces: [], conflict: nil),
+            .init(text: c.prompt, sources: [c.id], replaces: [], conflict: nil)
+        ])
+        let before = try await store.memories()
+        let ids = Dictionary(uniqueKeysWithValues: before.map { ($0.text, $0.id) })
+        let auto = try XCTUnwrap(ids[a.prompt])
+        let synonym = try XCTUnwrap(ids[b.prompt])
+        let manual = try XCTUnwrap(ids["我喜欢读论文"])
+        let unrelated = try XCTUnwrap(ids[c.prompt])
+        try await finish(store, batch(store, dream: true), [
+            .init(text: "错误合并论文", sources: [a.id, b.id], replaces: [auto, manual], conflict: nil),
+            .init(text: "错误扩大论文范围", sources: [a.id, c.id], replaces: [auto, unrelated], conflict: nil),
+            .init(text: "论文中英对照", sources: [a.id, b.id], replaces: [auto, synonym], conflict: nil)
+        ])
+        let after = try await store.memories()
+        XCTAssertEqual(Set(after.map(\.text)), Set(["我喜欢读论文", c.prompt, "论文中英对照"]))
+    }
+
     func testSourceWriteFailureLeavesCursorAndMemoryUntouched() async throws {
         let store = try CompanionStore(url: url)
         let id = try await newSession(store)

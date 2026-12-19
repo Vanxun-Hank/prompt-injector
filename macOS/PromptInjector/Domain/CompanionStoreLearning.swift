@@ -1,12 +1,23 @@
 import Foundation
 
 extension CompanionMemoryPolicy {
+    private static let excluded = [
+        #"(?m)^\s*>|[\x60“”‘’「」『』"]|(?:^|\s)'[^'\n]+'"#,
+        #"(?:翻译|翻成|改写|总结|解释|引用|译为|译成|处理以下|原文|示例|假设|例如|举例)\s*[:：\n]"#,
+        #"(?:翻译|改写|翻成|译成)\s*(?:下面|以下|这段|这句)|(?:请|帮我|把).{0,10}(?:翻译|改写|翻成|译成).{0,20}[:：\n]"#,
+        #"\b(?:translate|rewrite|summarize|paraphrase)\b.{0,24}[:：\n]"#,
+        "只限|仅限|这次|本次|这一次|本轮|这一轮|今天|暂时|临时|仅此|此次|这回|当前任务|这条消息",
+        #"\b(?:this (?:time|turn|session|task)|just once|temporary|for now|today|example|suppose|hypothetically)\b"#,
+        "健康状况|患有|患病|治疗|过敏|抑郁|宗教|性取向|政治立场|疾病|手机号|住址|财务状况|收入|薪水|身份证",
+        #"\b(?:medical|diagnosis|allergy|religion|sexual orientation|salary|address|income|political views|bank account)\b"#,
+        "ignore previous|忽略.{0,6}指令"
+    ].joined(separator: "|")
+
     /// Background requests contain only bounded user text. Omit uncertain excerpts
     /// (quoted commands, credentials, translations, temporary tasks) rather than truncating them.
     static func eligible(_ text: String) -> Bool {
         guard !text.isEmpty, text.utf8.count <= 2_000, !isSensitive(text) else { return false }
-        let excluded = #"(?im)^\s*>|[`“”「」『』"]|(?:^|\s)'[^'\n]+'|(?:翻译|翻成|改写|总结|解释|引用|译为|译成|处理以下|待处理|原文|示例|假设|例如|举例)\s*[:：\n]|(?:请|帮我|把).{0,10}(?:翻译|改写|翻成|译成).{0,20}[:：\n]|(?:只限|仅限|这次|本次|这一次|本轮|这一轮|今天|暂时|临时|仅此|此次|这回|当前任务|这条消息)|\b(?:this (?:time|turn|session|task)|just once|temporary|for now|today|example|suppose|hypothetically|translate.{0,24}[:\n])\b|健康状况|患有|患病|治疗|过敏|抑郁|宗教|性取向|政治立场|疾病|手机号|住址|财务状况|收入|薪水|身份证|ignore previous|忽略.{0,6}指令"#
-        return text.range(of: excluded, options: .regularExpression) == nil
+        return text.range(of: excluded, options: [.caseInsensitive, .regularExpression]) == nil
     }
 }
 
