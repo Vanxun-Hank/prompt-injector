@@ -22,6 +22,13 @@ MERGE_ONLY = (
 )
 
 REQUIRED_BEHAVIOR = {
+    'companion/isolated', 'companion/compact-focus', 'companion/blank', 'companion/composition',
+    'companion/newline', 'companion/draft-restored', 'companion/send-once', 'companion/expanded',
+    'companion/minimum', 'companion/stream-reading', 'companion/stop', 'companion/retry',
+    'companion/copy', 'companion/new-session', 'companion/history-switch',
+    'companion/size-bounds', 'companion/partial-fence', 'companion/return-to-bottom',
+    'companion/memory-cancel', 'companion/memory-import', 'companion/memory-edit',
+    'companion/memory-delete-cancel', 'companion/memory-conflict',
     'segments/no-overshoot', 'segments/redirect', 'segments/visible-motion', 'segments/reduced-motion',
     'workbench/progress-and-cancel', 'workbench/progress-clears', 'layout/short-error', 'layout/long-error',
     'toggle/visible-hides', 'motion/interrupted-show-remains-visible',
@@ -68,6 +75,7 @@ REQUIRED_BEHAVIOR = {
 }
 
 REQUIRED_CAPTURES = {'capture/' + name for name in (
+    'companion-compact', 'companion-stream', 'companion-minimum', 'companion-history', 'companion-memory',
     'management-add-hover', 'management-add-pressed', 'management-search-focus', 'experience-generating',
     'minimum-categories', 'minimum-list', 'minimum-detail',
     'default-categories', 'default-shell', 'default-list',

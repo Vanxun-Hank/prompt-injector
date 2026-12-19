@@ -52,13 +52,17 @@ class SuiteReportTests(unittest.TestCase):
             report['checks'][0]['passed'] = False
             self.assertFalse(suite.validate_ui_report(report, self.build, ui, captures=False))
 
+    def write_captures(self, ui):
+        pixel = base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j4ZkAAAAASUVORK5CYII=')
+        for name in suite.REQUIRED_CAPTURES:
+            (ui / (name.split('/', 1)[1] + '.png')).write_bytes(pixel)
+        return pixel
+
     def testVisualNeedsEachNamedCaptureAndPng(self):
         with tempfile.TemporaryDirectory() as directory:
             ui = Path(directory)
             report = self.report(True)
-            pixel = base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j4ZkAAAAASUVORK5CYII=')
-            for name in suite.REQUIRED_CAPTURES:
-                (ui / (name.split('/', 1)[1] + '.png')).write_bytes(pixel)
+            pixel = self.write_captures(ui)
             self.assertTrue(suite.validate_ui_report(report, self.build, ui, captures=True))
             capture = 'capture/default-shell'
             self.assertIn(capture, suite.REQUIRED_CAPTURES)
@@ -69,3 +73,31 @@ class SuiteReportTests(unittest.TestCase):
             self.assertFalse(suite.validate_ui_report(report, self.build, ui, captures=True))
             png.write_bytes(pixel[:8])
             self.assertFalse(suite.validate_ui_report(report, self.build, ui, captures=True))
+
+    def testCompanionCannotPassOnPreviousAppEvidence(self):
+        with tempfile.TemporaryDirectory() as directory:
+            ui = Path(directory)
+            report = self.report()
+            for name in ('companion/compact-focus', 'companion/send-once', 'companion/expanded',
+                         'companion/stop', 'companion/history-switch', 'companion/memory-import'):
+                with self.subTest(name=name):
+                    missing = [c for c in report['checks'] if c['name'] != name]
+                    self.assertFalse(suite.validate_ui_report({**report, 'checks': missing}, self.build, ui, captures=False))
+
+    def testCompanionImagesMustBeDistinctAndPresent(self):
+        with tempfile.TemporaryDirectory() as directory:
+            ui = Path(directory)
+            report = self.report(True)
+            pixel = self.write_captures(ui)
+            for name in ('companion-compact', 'companion-stream', 'companion-minimum',
+                         'companion-history', 'companion-memory'):
+                with self.subTest(name=name):
+                    capture = 'capture/' + name
+                    duplicate = [{**c, 'name': 'capture/default-shell'} if c['name'] == capture else c
+                                 for c in report['checks']]
+                    self.assertFalse(suite.validate_ui_report({**report, 'checks': duplicate}, self.build, ui, captures=True))
+                    image = ui / (name + '.png')
+                    image.unlink()
+                    self.assertFalse(suite.validate_ui_report(report, self.build, ui, captures=True))
+                    image.write_bytes(pixel)
+            self.assertTrue(suite.validate_ui_report(report, self.build, ui, captures=True))
