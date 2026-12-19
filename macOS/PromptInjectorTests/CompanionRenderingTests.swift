@@ -1,4 +1,5 @@
 import XCTest
+import AppKit
 @testable import PromptInjector
 
 final class CompanionRenderingTests: XCTestCase {
@@ -29,5 +30,83 @@ final class CompanionRenderingTests: XCTestCase {
         XCTAssertEqual(CompanionMarkdown.blocks(input), [.table([["A", "B"], ["中🎯", "x|y"]]), .text("下一行")])
         let partial = "A | B\n-- |"
         XCTAssertEqual(CompanionMarkdown.blocks(partial), [.text(partial)])
+    }
+
+    @MainActor func testReadableBlocksPreserveSymbolsAndStyles() {
+        let text = CompanionMarkdown.render(.text("# 课程笔记\n- **概念** 和 `Array<T>`\n公式 \\(a_i = \\pi x^2\\)"))
+        XCTAssertEqual(text.string, "课程笔记\n• 概念 和 Array<T>\n公式 \\(a_i = \\pi x^2\\)")
+        let code = (text.string as NSString).range(of: "Array")
+        let font = text.attribute(.font, at: code.location, effectiveRange: nil) as? NSFont
+        XCTAssertEqual(font?.isFixedPitch, true)
+        let table = CompanionMarkdown.render(.table([["课程", "参考"], ["A", "📘 2"]]))
+        XCTAssertEqual(table.string, "课程\t参考\nA\t📘 2")
+        let source = "    print(\"中文🎉\")"
+        XCTAssertEqual(CompanionMarkdown.render(.code(language: "swift", body: source)).string, source)
+    }
+
+    @MainActor func testMemoryActionsNeverWriteUntilConfirmed() {
+        let library = CompanionLibraryView(frame: NSRect(x: 0, y: 0, width: 360, height: 248))
+        let memory = CompanionMemory(id: "m", text: "先给译文", version: 7)
+        let state = CompanionState(memories: [memory])
+        var actions = [CompanionAction]()
+        library.onAction = { actions.append($0) }
+        library.display(.memories, state: state)
+        library.importButton.onPress?()
+        library.editor.string = "临时测试"
+        library.cancelButton.onPress?()
+        XCTAssertEqual(actions, [])
+        library.memoryButtons.first?.onPress?()
+        library.editor.string = "译文在前"
+        library.saveButton.onPress?()
+        XCTAssertEqual(actions, [.editMemory(memory, "译文在前")])
+        library.apply(.init(memories: [memory], error: "保存失败"))
+        XCTAssertTrue(library.editing)
+        XCTAssertEqual(library.editor.string, "译文在前")
+        library.cancelButton.onPress?()
+        library.memoryButtons.first?.onPress?()
+        library.deleteButton.onPress?()
+        XCTAssertEqual(actions.count, 1)
+        library.saveButton.onPress?()
+        XCTAssertEqual(actions.last, .deleteMemory(memory))
+    }
+
+    @MainActor func testConflictBackDoesNotChooseEitherVersion() throws {
+        let library = CompanionLibraryView(frame: NSRect(x: 0, y: 0, width: 360, height: 248))
+        let existing = CompanionMemory(id: "p", text: "保持中文", version: 4, conflict: "使用英文")
+        var actions = [CompanionAction]()
+        library.onAction = { actions.append($0) }
+        library.display(.memories, state: .init(memories: [existing]))
+        try XCTUnwrap(library.memoryButtons.first).onPress?()
+        XCTAssertTrue(library.editor.string.contains("保持中文"))
+        XCTAssertTrue(library.editor.string.contains("使用英文"))
+        library.back()
+        XCTAssertTrue(actions.isEmpty)
+        try XCTUnwrap(library.memoryButtons.first).onPress?()
+        library.saveButton.onPress?()
+        XCTAssertEqual(actions, [.resolve(existing, accept: true)])
+    }
+
+    @MainActor func testStreamRetainsSelectedTextAndSwitchesSessions() throws {
+        let view = CompanionTranscript(frame: NSRect(x: 0, y: 0, width: 360, height: 220))
+        var turn = CompanionTurn(sessionID: "A", id: "t1", attemptID: "1", prompt: "问题", answer: "前缀：中文📖")
+        view.apply(.init(sessionID: "A", turns: [turn]))
+        view.layoutSubtreeIfNeeded()
+        let answer = try XCTUnwrap(view.rows.first?.answerViews.first)
+        let range = (answer.string as NSString).range(of: "中文📖")
+        answer.setSelectedRange(range)
+        turn.answer += String(repeating: "\n一段追加的内容", count: 32)
+        view.apply(.init(sessionID: "A", turns: [turn]))
+        view.layoutSubtreeIfNeeded()
+        XCTAssertEqual(view.rows.count, 1)
+        XCTAssertTrue(view.rows.first?.answerViews.first === answer)
+        XCTAssertEqual(answer.selectedRange(), range)
+        XCTAssertGreaterThan(answer.bounds.height, view.bounds.height)
+        XCTAssertGreaterThan(answer.textContainer?.containerSize.width ?? 0, 200)
+        XCTAssertEqual(view.scroll.documentVisibleRect.minY, 0, accuracy: 1)
+        XCTAssertFalse(view.bottomButton.isHidden)
+        view.bottomButton.onPress?()
+        XCTAssertTrue(view.bottomButton.isHidden)
+        view.apply(.init(sessionID: "B"))
+        XCTAssertTrue(view.rows.isEmpty)
     }
 }

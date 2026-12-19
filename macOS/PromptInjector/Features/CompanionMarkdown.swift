@@ -134,6 +134,14 @@ enum CompanionMarkdown {
     // Apply only text styles. A model-provided link or image never starts a network request.
     @MainActor private static func inline(_ line: String, size: CGFloat, prominent: Bool) -> NSAttributedString {
         let result = NSMutableAttributedString()
+        // Foundation's Markdown escapes remove LaTeX delimiters such as \( and \[.
+        // Keep formula and plain lines literal, including partially received expressions.
+        if line.contains("\\") || line.contains("$") || !line.contains(where: { "*_`~[".contains($0) }) {
+            return NSAttributedString(string: line, attributes: [
+                .font: NSFont.systemFont(ofSize: size, weight: prominent ? .semibold : .regular),
+                .foregroundColor: Theme.text
+            ])
+        }
         let parsed = (try? AttributedString(markdown: line,
             options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(line)
         for run in parsed.runs {

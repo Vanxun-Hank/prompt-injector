@@ -9,6 +9,8 @@ import AppKit
     private var history = [CompanionHistory]()
     private var memories = [CompanionMemory]()
     private var activeID: String?
+    private let memoryUndo = UndoManager()
+    func undoManager(for view: NSTextView) -> UndoManager? { memoryUndo }
     private var submitting = false
     private var busy = false
     private let list = NSScrollView()
@@ -92,7 +94,7 @@ import AppKit
         importButton.isHidden = editing || page == .history
         editor.isEditable = mode == .write
         editor.allowsUndo = editor.isEditable
-        editor.undoManager?.removeAllActions(withTarget: editor)
+        memoryUndo.removeAllActions()
         editor.string = item?.text ?? ""
         cancelButton.textOnly("取消")
         saveButton.ink = nil
