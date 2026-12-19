@@ -177,6 +177,10 @@ private final class CompanionPanel: NSPanel {
         input.textColor = Theme.text; input.insertionPointColor = Theme.text
         input.allowsUndo = true
         input.delegate = self
+        // IMEs change marked text before NSTextView sends its committed-edit notification.
+        // Only the placeholder follows storage edits. Drafts still use textDidChange.
+        NotificationCenter.default.addObserver(self, selector: #selector(composerStorageChanged(_:)),
+            name: NSTextStorage.didProcessEditingNotification, object: input.textStorage)
         input.setAccessibilityLabel("输入消息")
         error.lineBreakMode = .byTruncatingTail
         sendButton.primary = true
@@ -232,7 +236,7 @@ private final class CompanionPanel: NSPanel {
         composer.isHidden = compact || browsing
         library.isHidden = !browsing
         document.scroll.isHidden = browsing; sendButton.isHidden = browsing
-        placeholder.isHidden = browsing || !input.string.isEmpty
+        updatePlaceholder()
         backButton.isHidden = !browsing
         logo.isHidden = browsing
         heading.isHidden = compact
@@ -266,8 +270,15 @@ private final class CompanionPanel: NSPanel {
         model.perform(.send(text))
     }
 
+    @objc private func composerStorageChanged(_ notification: Notification) {
+        updatePlaceholder()
+    }
+
+    private func updatePlaceholder() {
+        placeholder.isHidden = browsing || (input.textStorage?.length ?? 0) > 0
+    }
+
     func textDidChange(_ notification: Notification) {
-        placeholder.isHidden = !input.string.isEmpty
         updateSend()
         guard !input.hasMarkedText() else { return }
         editingDraft = true

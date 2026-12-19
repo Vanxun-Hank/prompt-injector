@@ -30,6 +30,7 @@
 | V24 | A20 | A | 查看成功、失败、停止轮次及连续空段 | 只有可恢复的最后一轮有重试按钮，普通空段不扩大间距，保留代码空行 | a76a045，离屏画面对比与单测 | 通过 |
 | V25 | P20 | P | SQLite 触发器阻止完成写入，模拟持续故障 | 停止生成，保留尾段，恢复后再写，不重发 | testFailedCompletionCommit、testPersistentWriteFault | 通过 |
 | V26 | B21 | P | 拒绝片段后收到完成事件 | 可读拒绝文字，不能标为成功学习材料 | testRefusalIsShownButNotAcceptedAsLearnableCompletion | 通过 |
+| V27 | A11 | A | 紧凑栏与对话框在空白处输入拼音、继续组字、取消、确认后清空 | 组字时占位符消失，不提交临时拼音，不误发送，清空时恢复 | testComposerPlaceholderDuringMarkedText | 自动化通过，系统输入法待补验 |
 
 ## 执行与追加
 
@@ -46,6 +47,7 @@
 | V01–V26 | 8d9d500，0.7.0 | 集成无窗口层 | 204 Swift、10 Python 通过，含 47 项 Companion Swift 测试 | 20261219T042511.373509Z/summary.json | P、C | 无窗口通过 |
 | V18 | 0.7.0 开发中，两轮探针 | 真实 OpenAI，gpt-6.2-sol | 合成翻译、追问、摘要、提取、跨会话归纳、无偏好反例及收到首段后终止均通过。首段 3082 ms（n=1），反例 209 tokens，前五个样本未采集总量，停止时无完整用量。未核计费用 | 该报告目录 companion/pi-aafe-live*.log | P | 实网抽验通过 |
 | V03、V04、V10、V13、V19 | 8d9d500，隔离 Release | 隐藏 NSPanel 的 7 个离屏画面、60 组 24 轮会话，每组 12 次增量，722 次采样 | 约 37.9 MB 初始，73.1 MB 末次，进程高水位 73,647,136 字节。前一会话的视图已释放。未覆盖真实置顶、输入法和三窗并行 | companion-layout-9ED5962F-709B-4902-891A-C70DBFD674EE，companion/offscreen.log | P | 待补验 |
+| V27 | 0.7.0，修复前 e980448 | AppKit 原生组字接口与离屏渲染 | 修复前两种窗口各失败两次。修复后 205 Swift、10 Python 通过。已查看 composing 和 cleared 两张离屏图，真实输入法候选条待确认 | 20261219T043319.807365Z、companion-layout-A5D2DF6F-2523-4CED-99E2-44C9B25C78DE | P | 部分通过 |
 
 开发包 20261219T042433Z 与隔离预览包 20261219T042437Z 经 codesign --verify --strict 验证。源码指纹 b8ae6b17688c5bcb96fa9aa18418294f288b0cbf0688302c9aad4102e4793312。签名核验不代表分发公证或正式安装。
 

@@ -105,8 +105,10 @@ extension AppDelegate {
         input.setMarkedText("拼音", selectedRange: NSRange(location: 0, length: 2),
                             replacementRange: NSRange(location: NSNotFound, length: 0))
         let marked = input.hasMarkedText()
+        let placeholderHidden = view.subviews.compactMap { $0 as? NSTextField }
+            .first { $0.stringValue == "输入消息" }?.isHidden == true
         key(36)
-        check("composition", marked && events.isEmpty)
+        check("composition", marked && placeholderHidden && events.isEmpty)
         input.unmarkText()
         replace("请翻译这句话", in: input)
         key(36, [.shift])

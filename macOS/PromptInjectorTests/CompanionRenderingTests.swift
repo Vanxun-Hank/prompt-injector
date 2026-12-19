@@ -156,4 +156,45 @@ final class CompanionRenderingTests: XCTestCase {
         XCTAssertLessThanOrEqual(row.copyButton.frame.maxY, height)
         XCTAssertTrue(row.retryButton.isEnabled)
     }
+
+    @MainActor func testComposerPlaceholderDuringMarkedText() throws {
+        for expanded in [false, true] {
+            let model = CompanionModel()
+            let surface = CompanionSurface(model: model)
+            if expanded {
+                model.state.turns = [.init(sessionID: "s", id: "t", attemptID: "a", prompt: "Hello", status: .completed)]
+            }
+            surface.refresh()
+            let placeholder = try XCTUnwrap(surface.subviews.compactMap { $0 as? NSTextField }
+                .first { $0.stringValue == "输入消息" })
+            let input = surface.input
+            var actions = [CompanionAction]()
+            model.perform = { actions.append($0) }
+            let current = NSRange(location: NSNotFound, length: 0)
+            XCTAssertFalse(placeholder.isHidden)
+            for pinyin in ["n", "ni"] {
+                input.setMarkedText(pinyin, selectedRange: NSRange(location: pinyin.utf16.count, length: 0),
+                                    replacementRange: current)
+                XCTAssertTrue(input.hasMarkedText())
+                XCTAssertTrue(placeholder.isHidden, "Placeholder overlaps marked text in expanded=\(expanded)")
+                XCTAssertFalse(surface.sendButton.isEnabled)
+            }
+            XCTAssertTrue(actions.isEmpty)
+            input.setMarkedText("", selectedRange: .init(location: 0, length: 0), replacementRange: current)
+            input.unmarkText()
+            XCTAssertTrue(input.string.isEmpty)
+            XCTAssertFalse(placeholder.isHidden)
+            input.setMarkedText("ni", selectedRange: .init(location: 2, length: 0), replacementRange: current)
+            input.insertText("你", replacementRange: current)
+            XCTAssertEqual(input.string, "你")
+            XCTAssertTrue(placeholder.isHidden)
+            XCTAssertTrue(surface.sendButton.isEnabled)
+            XCTAssertTrue(actions.contains(.draft("你")))
+            XCTAssertFalse(actions.contains(.draft("ni")))
+            input.selectAll(nil)
+            input.deleteBackward(nil)
+            XCTAssertFalse(placeholder.isHidden)
+            XCTAssertFalse(surface.sendButton.isEnabled)
+        }
+    }
 }

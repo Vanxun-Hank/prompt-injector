@@ -1,5 +1,11 @@
 # Bug 与回归记录
 
+## V27 · 拼音与聊天占位文字重叠 · 2026-12-19
+
+用户截图显示首个拼音字母与「输入消息」叠在一起。核对预览构建 20261219T042437Z 与直连构建 20261219T043050Z，两者均使用同一输入控件。正常组字不会发出提交文字的 textDidChange 通知，等到该通知才隐藏提示会漏掉输入法的临时文本。此路径没有发送请求或插入操作 ID。
+
+只在 Companion 输入框的 NSTextStorage 变化时更新提示可见性，保留确认后才处理草稿的规则。紧凑和展开窗口分别用 setMarkedText 输入 n、ni，测取消、确认、清空和发送可用性。运行 swift test --filter testComposerPlaceholderDuringMarkedText。离屏图记录组字与取消，真实候选面板需在独立图形会话补验。
+
 ## Companion 的异常与排版回归 · 2026-12-19
 
 - V23。行内 Markdown 处理吞掉公式转义符，短伪凭证及无冒号的翻译材料可能进入提取批次。分别在原文渲染和提取前修正。见 testReadableBlocksPreserveSymbolsAndStyles、testQuotedEnglishAndChineseTasksAreNotBackgroundEvidence。

@@ -33,6 +33,12 @@ import AppKit
         turn.status = .completed
         model.state.turns = [turn]
         try shot("chat")
+        let selection = NSRange(location: NSNotFound, length: 0)
+        surface.input.setMarkedText("n", selectedRange: .init(location: 1, length: 0), replacementRange: selection)
+        try shot("composing")
+        surface.input.setMarkedText("", selectedRange: .init(location: 0, length: 0), replacementRange: selection)
+        surface.input.unmarkText()
+        try shot("cleared")
         window.setContentSize(CompanionGeometry.minimum)
         try shot("minimum")
         window.setContentSize(.init(width: 560, height: 620))
