@@ -163,11 +163,13 @@ private final class CompanionPanel: NSPanel {
     private var last = CompanionState()
     private var pendingOpen: String?
     private var editingDraft = false
+    private let draftUndo = UndoManager()
+    func undoManager(for view: NSTextView) -> UndoManager? { draftUndo }
 
     init(model: CompanionModel) {
         self.model = model
         super.init(frame: .zero)
-        [header, heading, logo, transcript, composer, placeholder, document.scroll, library, historyButton,
+        [heading, logo, header, transcript, composer, placeholder, document.scroll, library, historyButton,
          memoryButton, newButton, backButton, closeButton, sendButton, error, dismiss].forEach(addSubview)
         finishOutline()
         input.isEditable = true; input.isRichText = false; input.importsGraphics = false
@@ -208,12 +210,14 @@ private final class CompanionPanel: NSPanel {
         let switched = last.sessionID != state.sessionID
         let sent = state.turns.last?.id != last.turns.last?.id
         if !editingDraft, (switched || sent || last.draft != state.draft), input.string != state.draft {
-            if switched || !input.hasMarkedText() {
+            if !input.hasMarkedText() {
                 input.string = state.draft
                 input.setSelectedRange(.init(location: input.string.utf16.count, length: 0))
             }
         }
-        if switched || sent { input.undoManager?.removeAllActions(withTarget: input) }
+        if switched || sent { draftUndo.removeAllActions() }
+        if !input.hasMarkedText(), input.isEditable == state.busy { input.isEditable = !state.busy }
+        let restoring = pendingOpen != nil && !state.busy
         if let id = pendingOpen, !state.busy {
             pendingOpen = nil
             if id == state.sessionID, state.error == nil { browsing = false }
@@ -244,7 +248,7 @@ private final class CompanionPanel: NSPanel {
         updateSend()
         needsLayout = true
         onGeometry?(compact, composerHeight)
-        if switched && !browsing && window?.isKeyWindow == true { focus() }
+        if (switched || restoring || sent) && !browsing && window?.isKeyWindow == true { focus() }
     }
 
     private func updateSend() {
@@ -274,7 +278,7 @@ private final class CompanionPanel: NSPanel {
     }
 
     private func startNew() {
-        guard !model.state.busy, !library.editing else { return }
+        guard !model.state.busy, !library.editing, !input.hasMarkedText() else { return }
         browsing = false
         model.perform(.newSession)
         refresh()
@@ -286,6 +290,7 @@ private final class CompanionPanel: NSPanel {
     }
 
     private func browse(_ page: CompanionLibraryView.Page) {
+        guard !input.hasMarkedText(), !model.state.busy else { return }
         browsing = true
         library.display(page, state: model.state)
         refresh()
