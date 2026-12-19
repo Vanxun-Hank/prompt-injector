@@ -143,20 +143,14 @@ private final class CompanionPanel: NSPanel {
     override var isFlipped: Bool { true }
     private let model: CompanionModel
     let transcript = CompanionTranscript()
-    let library = CompanionLibraryView()
     let sendButton = CompanionCircleButton(.send)
-    let historyButton = companionIcon("clock.arrow.circlepath", "历史对话")
-    let memoryButton = companionIcon("brain", "个人记忆")
     let newButton = companionIcon("square.and.pencil", "新对话")
     let closeButton = companionIcon("xmark.circle.fill", "收起")
-    let backButton = companionIcon("chevron.left", "返回")
     private let header = DragHeader()
     private let overlay = NSVisualEffectView()
     private var tracking: NSTrackingArea?
     private var pointerInside = false
     private var showsTools: Bool { pointerInside || NSWorkspace.shared.isVoiceOverEnabled }
-    private let logo = LogoView()
-    private let heading = Theme.label("", size: 15, weight: .medium)
     let composer = SurfaceView(color: NSColor(white: 1, alpha: 0.075), radius: 16, border: nil)
     private let document = TextDocument()
     var input: NSTextView { document.text }
@@ -166,9 +160,7 @@ private final class CompanionPanel: NSPanel {
     var onClose: (() -> Void)?
     var onGeometry: ((Bool, CGFloat) -> Void)?
     private(set) var compact = true
-    private var browsing = false
     private var last = CompanionState()
-    private var pendingOpen: String?
     private var editingDraft = false
     private let draftUndo = UndoManager()
     func undoManager(for view: NSTextView) -> UndoManager? { draftUndo }
@@ -181,13 +173,10 @@ private final class CompanionPanel: NSPanel {
         overlay.state = .active
         overlay.wantsLayer = true
         overlay.layer?.backgroundColor = Theme.shell.withAlphaComponent(0.24).cgColor
-        [transcript, composer, placeholder, document.scroll, library, overlay, heading, header, logo,
-         historyButton, memoryButton, newButton, backButton, closeButton, sendButton, error, dismiss].forEach(addSubview)
+        [transcript, composer, overlay, header, placeholder, document.scroll,
+         newButton, closeButton, sendButton, error, dismiss].forEach(addSubview)
         closeButton.ink = Theme.secondary
         newButton.ink = Theme.secondary
-        for button in [historyButton, memoryButton, closeButton, newButton] {
-            button.symbolConfiguration = .init(pointSize: 13, weight: .medium)
-        }
         finishOutline()
         input.isEditable = true; input.isRichText = false; input.importsGraphics = false
         input.font = .systemFont(ofSize: 15)
@@ -203,17 +192,8 @@ private final class CompanionPanel: NSPanel {
         sendButton.onPress = { [weak self] in self?.submit() }
         newButton.onPress = { [weak self] in self?.startNew() }
         closeButton.onPress = { [weak self] in self?.onClose?() }
-        historyButton.onPress = { [weak self] in self?.browse(.history) }
-        memoryButton.onPress = { [weak self] in self?.browse(.memories) }
-        backButton.onPress = { [weak self] in self?.goBack() }
         dismiss.onPress = { [weak self] in self?.model.perform(.dismissError) }
         transcript.onAction = { [weak self] in self?.model.perform($0) }
-        library.onTitle = { [weak self] in self?.heading.stringValue = $0 }
-        library.onAction = { [weak self] action in
-            guard let self else { return }
-            if case let .open(id) = action { self.pendingOpen = id }
-            self.model.perform(action)
-        }
         model.changed = { [weak self] in self?.refresh() }
     }
     required init?(coder: NSCoder) { fatalError() }
@@ -238,11 +218,9 @@ private final class CompanionPanel: NSPanel {
     // The hover controls float over the same viewport. A moving pointer must
     // never resize the text, invalidate a selection or alter the scroll anchor.
     private func showHeader(animated: Bool) {
-        let visible = compact || browsing || showsTools
         overlay.isHidden = compact
-        newButton.isHidden = browsing
         let views: [NSView] = [overlay, header, closeButton, newButton]
-        let opacity: CGFloat = visible ? 1 : 0
+        let opacity: CGFloat = showsTools ? 1 : 0
         for view in views where view.alphaValue != opacity {
             if animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
                 NSAnimationContext.runAnimationGroup { context in
@@ -254,7 +232,7 @@ private final class CompanionPanel: NSPanel {
     }
 
     var composerHeight: CGFloat {
-        let width = max(1, bounds.width - (compact ? 36 : 64))
+        let width = max(1, bounds.width - (compact ? 106 : 64))
         let height = input.attributedString().boundingRect(with: .init(width: width, height: 2048),
                                                            options: [.usesLineFragmentOrigin, .usesFontLeading]).height
         return (compact ? 96 : 90) + min(72, max(0, ceil(height) - 22)) + (model.state.error == nil ? 0 : 26)
@@ -272,27 +250,15 @@ private final class CompanionPanel: NSPanel {
         }
         if switched || sent { draftUndo.removeAllActions() }
         if !input.hasMarkedText(), input.isEditable == state.busy { input.isEditable = !state.busy }
-        let restoring = pendingOpen != nil && !state.busy
-        if let id = pendingOpen, !state.busy {
-            pendingOpen = nil
-            if id == state.sessionID, state.error == nil { browsing = false }
-        }
-        if browsing { library.apply(state) }
         if switched || state.turns != last.turns || state.busy != last.busy || state.hasEarlier != last.hasEarlier {
             transcript.apply(state)
         }
         last = state
-        compact = !browsing && state.turns.isEmpty
-        transcript.isHidden = compact || browsing
-        composer.isHidden = compact || browsing
-        library.isHidden = !browsing
-        document.scroll.isHidden = browsing; sendButton.isHidden = browsing
+        compact = state.turns.isEmpty
+        transcript.isHidden = compact
+        composer.isHidden = compact
         updatePlaceholder()
-        backButton.isHidden = !browsing
-        logo.isHidden = browsing
-        heading.isHidden = !browsing
-        for button in [historyButton, memoryButton] { button.isHidden = browsing }
-        for button in [newButton, historyButton, memoryButton] { button.isEnabled = !state.busy }
+        newButton.isEnabled = !state.busy
         showHeader(animated: false)
         let warning = state.error
         error.stringValue = warning ?? ""
@@ -301,7 +267,7 @@ private final class CompanionPanel: NSPanel {
         updateSend()
         needsLayout = true
         onGeometry?(compact, composerHeight)
-        if (switched || restoring || sent) && !browsing && window?.isKeyWindow == true { focus() }
+        if (switched || sent) && window?.isKeyWindow == true { focus() }
     }
 
     private func updateSend() {
@@ -324,7 +290,7 @@ private final class CompanionPanel: NSPanel {
     }
 
     private func updatePlaceholder() {
-        placeholder.isHidden = browsing || (input.textStorage?.length ?? 0) > 0
+        placeholder.isHidden = (input.textStorage?.length ?? 0) > 0
     }
 
     func textDidChange(_ notification: Notification) {
@@ -338,29 +304,14 @@ private final class CompanionPanel: NSPanel {
     }
 
     private func startNew() {
-        guard !model.state.busy, !library.editing, !input.hasMarkedText() else { return }
-        browsing = false
+        guard !model.state.busy, !input.hasMarkedText() else { return }
         model.perform(.newSession)
         refresh()
         focus()
     }
 
     func focus() {
-        window?.makeFirstResponder(browsing ? library.defaultFocus : input)
-    }
-
-    private func browse(_ page: CompanionLibraryView.Page) {
-        guard !input.hasMarkedText(), !model.state.busy else { return }
-        browsing = true
-        library.display(page, state: model.state)
-        refresh()
-        focus()
-    }
-
-    private func goBack() {
-        if library.editing { library.back() }
-        else { browsing = false; refresh() }
-        focus()
+        window?.makeFirstResponder(input)
     }
 
     func routeKey(_ event: NSEvent) -> Bool {
@@ -376,10 +327,10 @@ private final class CompanionPanel: NSPanel {
             }
         }
         if event.keyCode == 53 && flags.isEmpty {
-            if browsing { goBack() } else { onClose?() }
+            onClose?()
             return true
         }
-        guard !browsing, window?.firstResponder === input, [36, 76].contains(event.keyCode) else { return false }
+        guard window?.firstResponder === input, [36, 76].contains(event.keyCode) else { return false }
         if flags == .shift { input.insertNewlineIgnoringFieldEditor(nil); return true }
         if flags.isEmpty {
             if !event.isARepeat, !model.state.streaming { submit() }
@@ -399,23 +350,18 @@ private final class CompanionPanel: NSPanel {
         let toolsY = height - edge - 46
         let inset: CGFloat = compact ? 18 : 32
         overlay.frame = .init(x: 0, y: 0, width: width, height: 40)
-        header.frame = compact ? .init(x: 0, y: toolsY, width: width, height: 46) : overlay.frame
-        logo.frame = .init(x: edge + 14, y: toolsY + 8, width: 20, height: 20)
-        historyButton.frame = .init(x: edge + 42, y: toolsY, width: 36, height: 36)
-        memoryButton.frame = .init(x: historyButton.frame.maxX, y: toolsY, width: 36, height: 36)
-        newButton.frame = .init(x: compact ? memoryButton.frame.maxX : width - 38,
-                                y: compact ? toolsY : 2, width: 36, height: 36)
-        closeButton.frame = .init(x: browsing ? width - 42 : compact ? width - 88 : 4,
-                                  y: compact ? toolsY : 2, width: 36, height: 36)
-        backButton.frame = .init(x: 6, y: 2, width: 36, height: 36)
-        Theme.placeLine(heading, in: .init(x: 48, y: 0, width: width - 96, height: 40))
-        library.frame = .init(x: 0, y: 40, width: width, height: height - 40 - warning)
+        // In compact mode keep a drag strip behind the controls and a fixed
+        // text inset on the right so hovering never reflows the first line.
+        header.frame = compact ? bounds : overlay.frame
+        newButton.frame = .init(x: width - (compact ? 42 : 38), y: 2, width: 36, height: 36)
+        closeButton.frame = .init(x: compact ? width - 78 : 4, y: 2, width: 36, height: 36)
         let inputTop = (compact ? 0 : composer.frame.minY) + 14
         sendButton.frame = .init(x: width - edge - (compact ? 48 : 41), y: toolsY + 2, width: 32, height: 32)
         let inputBottom = toolsY - warning
-        document.scroll.frame = .init(x: inset, y: inputTop, width: width - 2 * inset, height: max(22, inputBottom - inputTop))
-        Theme.placeLine(placeholder, in: .init(x: inset, y: inputTop, width: width - 2 * inset, height: 20))
-        error.frame = .init(x: inset, y: browsing ? height - 26 : inputBottom, width: width - 2 * inset - 30, height: 22)
+        let usable = width - (compact ? 106 : 64)
+        document.scroll.frame = .init(x: inset, y: inputTop, width: usable, height: max(22, inputBottom - inputTop))
+        Theme.placeLine(placeholder, in: .init(x: inset, y: inputTop, width: usable, height: 20))
+        error.frame = .init(x: inset, y: inputBottom, width: width - 2 * inset - 30, height: 22)
         dismiss.frame = .init(x: error.frame.maxX, y: error.frame.minY, width: 24, height: 22)
         transcript.frame = .init(x: 0, y: 0, width: width, height: max(0, composer.frame.minY - 4))
     }

@@ -224,8 +224,8 @@ final class CompanionRenderingTests: XCTestCase {
             XCTAssertEqual(scroll.documentVisibleRect.origin, offset)
             XCTAssertEqual(view.transcript.frame, transcript)
             XCTAssertEqual(view.composer.frame, composer)
-            XCTAssertTrue(composer.contains(view.historyButton.frame))
-            XCTAssertTrue(composer.contains(view.memoryButton.frame))
+            XCTAssertFalse(view.subviews.contains { $0 is LogoView || $0 is CompanionLibraryView })
+            XCTAssertFalse(view.subviews.compactMap(\.toolTip).contains { ["历史对话", "个人记忆"].contains($0) })
         }
         let send = view.sendButton
         XCTAssertEqual(send.frame.size, .init(width: 32, height: 32))
@@ -318,7 +318,28 @@ final class CompanionRenderingTests: XCTestCase {
         surface.layoutSubtreeIfNeeded()
         let scroll = try XCTUnwrap(surface.input.enclosingScrollView)
         XCTAssertGreaterThanOrEqual(scroll.contentSize.height, 54)
-        XCTAssertLessThanOrEqual(scroll.frame.maxY, surface.memoryButton.frame.minY)
+        XCTAssertLessThanOrEqual(scroll.frame.maxY, surface.sendButton.frame.minY)
         XCTAssertFalse(surface.composer.frame.intersects(surface.transcript.frame))
+    }
+
+    @MainActor func testCompactHoverDoesNotCoverOrReflowDraft() throws {
+        let model = CompanionModel()
+        let surface = CompanionSurface(model: model)
+        surface.frame = .init(origin: .zero, size: CompanionGeometry.compactMinimum)
+        model.state = .init(sessionID: "s", draft: "输入消息不应移动")
+        surface.layoutSubtreeIfNeeded()
+        let input = try XCTUnwrap(surface.input.enclosingScrollView)
+        let original = input.frame
+        XCTAssertFalse(surface.subviews.contains { $0 is LogoView || $0 is CompanionLibraryView })
+        for entered in [true, false] {
+            surface.setPointerInside(entered, animated: false)
+            surface.layoutSubtreeIfNeeded()
+            XCTAssertEqual(surface.closeButton.alphaValue, entered || NSWorkspace.shared.isVoiceOverEnabled ? 1 : 0)
+            XCTAssertEqual(surface.newButton.alphaValue, surface.closeButton.alphaValue)
+            XCTAssertFalse(input.frame.intersects(surface.newButton.frame))
+            XCTAssertFalse(input.frame.intersects(surface.closeButton.frame))
+            XCTAssertEqual(input.frame, original)
+            XCTAssertEqual(surface.input.string, "输入消息不应移动")
+        }
     }
 }
