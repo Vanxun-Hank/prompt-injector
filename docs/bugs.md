@@ -1,5 +1,9 @@
 # Bug 与回归记录
 
+## Companion 转写等待 · 0.8.1
+
+0.8.0 的 voice-transcribe 到 voice-complete 在本机三次约为 7、6、8 秒。9.5 秒合成样本的凭证申请、上传和下载约 4.98 秒，另有异步提交与轮询。0.8.1 把分帧传输和识别移入录音期，保留确认后一次性回填。回归入口为 QwenStreamingTests、CompanionVoiceTests 及 [V37–V39](companion-verification.md)。网络抖动时可能超过 1 秒。
+
 ## Companion 的流式尾段与排版 · 2026-12-19
 
 - V31。此前写库和界面刷新共用 60 ms 门槛。一次到达的 40 字在一帧出现，短时间连到两段后若服务停顿，尾段必须等下次回调才显示。用可控流复现 5 条失败断言，再加入独立尾段提交与分帧显示。入口见 testShortBurstAndMixedStreamAreDisplayedProgressively、testLastDeltaDoesNotWaitForAnotherNetworkPacket、testSwitchDiscardsQueuedFramesAndRestoresCompleteAnswer、testStopDuringBufferedDisplayLeavesNoLateFrames。

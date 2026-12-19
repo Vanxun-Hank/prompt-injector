@@ -50,12 +50,12 @@ cat > "$app_dir/Contents/Info.plist" <<'PLIST'
 <key>CFBundleDisplayName</key><string>Prompt Injector</string>
 <key>CFBundleExecutable</key><string>PromptInjector</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.8.0</string>
-<key>CFBundleVersion</key><string>12</string>
+<key>CFBundleShortVersionString</key><string>0.8.1</string>
+<key>CFBundleVersion</key><string>13</string>
 <key>CFBundleIconFile</key><string>AppIcon</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>LSUIElement</key><true/>
-<key>NSMicrophoneUsageDescription</key><string>点击麦克风后录音，确认后将录音上传至阿里云百炼转成可编辑的文字。</string>
+<key>NSMicrophoneUsageDescription</key><string>点击麦克风后，录音会实时传给阿里云百炼转写。实时识别失败时，确认后会上传完整录音重试。</string>
 <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
 PLIST
@@ -84,7 +84,7 @@ codesign --force --sign "$signing_identity" "$app_dir"
 codesign --verify --strict "$app_dir"
 project_app="$PWD/build/Prompt Injector.app"
 cat > "$build_dir/build-info.json" <<META
-{"version":"0.8.0","buildID":"$build_id","sourceFingerprint":"$source_fingerprint","revision":"$revision"}
+{"version":"0.8.1","buildID":"$build_id","sourceFingerprint":"$source_fingerprint","revision":"$revision"}
 META
 if [ "${PROMPT_INJECTOR_REVIEW:-0}" != 1 ] && [ -z "${PROMPT_INJECTOR_BUILD_DIR:-}" ] && [ "$app_dir" != "$project_app" ]; then
   if [ -d "$project_app" ] && [ ! -L "$project_app" ]; then

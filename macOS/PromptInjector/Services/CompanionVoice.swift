@@ -1,59 +1,14 @@
-import AVFoundation
 import Foundation
 
 @MainActor protocol VoiceCapture: AnyObject {
     func level() -> Float?
+    func drainPCM() -> Data
     func finish() throws -> Data
     func discard()
 }
 
-@MainActor private final class MicrophoneCapture: VoiceCapture {
-    private let recorder: AVAudioRecorder
-    private let directory: URL
-
-    static func start() async throws -> VoiceCapture {
-        guard !ReviewSession.isolated, Bundle.main.object(forInfoDictionaryKey: "NSMicrophoneUsageDescription") != nil
-        else { throw VoiceFailure.microphone }
-        guard await AVCaptureDevice.requestAccess(for: .audio) else { throw VoiceFailure.permission }
-        try Task.checkCancellation()
-        return try MicrophoneCapture()
-    }
-
-    private init() throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
-        directory = dir
-        do {
-            recorder = try AVAudioRecorder(url: dir.appendingPathComponent("input.wav"), settings: [
-                AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 16_000, AVNumberOfChannelsKey: 1,
-                AVLinearPCMBitDepthKey: 16, AVLinearPCMIsFloatKey: false, AVLinearPCMIsBigEndianKey: false
-            ])
-            recorder.isMeteringEnabled = true
-            guard recorder.record() else { throw VoiceFailure.microphone }
-        } catch {
-            try? FileManager.default.removeItem(at: dir)
-            throw VoiceFailure.microphone
-        }
-    }
-
-    func level() -> Float? {
-        guard recorder.isRecording else { return nil }
-        recorder.updateMeters()
-        return min(1, max(0, (recorder.averagePower(forChannel: 0) + 54) / 48))
-    }
-
-    func finish() throws -> Data {
-        defer { discard() }
-        guard recorder.isRecording else { throw VoiceFailure.microphone }
-        guard recorder.currentTime >= 0.15 else { throw VoiceFailure.silent }
-        recorder.stop()
-        return try Data(contentsOf: recorder.url)
-    }
-
-    func discard() {
-        recorder.stop()
-        try? FileManager.default.removeItem(at: directory)
-    }
+extension VoiceCapture {
+    func drainPCM() -> Data { Data() }
 }
 
 @MainActor final class CompanionVoice {
@@ -66,11 +21,19 @@ import Foundation
     var onFailure: ((VoiceFailure) -> Void)?
     private let start: () async throws -> VoiceCapture
     private let recognize: (Data) async throws -> String
+    private let makeStream: () -> StreamingDictation?
+    private var current: StreamingDictation?
     private var capture: VoiceCapture?
     private var work: Task<Void, Never>?
 
-    init(start: @escaping () async throws -> VoiceCapture = { try await MicrophoneCapture.start() },
+    convenience init() {
+        self.init(start: { try await MicrophoneCapture.start() }, makeStream: { StreamingDictation() })
+    }
+
+    init(start: @escaping () async throws -> VoiceCapture,
+         makeStream: @escaping () -> StreamingDictation? = { nil },
          recognize: @escaping (Data) async throws -> String = QwenTranscription.recognize) {
+        self.makeStream = makeStream
         self.start = start
         self.recognize = recognize
     }
@@ -90,9 +53,11 @@ import Foundation
                 let clip = try await start()
                 guard let self, !Task.isCancelled else { clip.discard(); return }
                 self.capture = clip
+                self.current = self.makeStream()
                 self.change(.listening, "voice-record")
                 while !Task.isCancelled {
                     guard let value = clip.level() else { throw VoiceFailure.microphone }
+                    self.current?.append(clip.drainPCM())
                     self.onLevel?(value)
                     try await Task.sleep(for: .milliseconds(50))
                 }
@@ -107,15 +72,26 @@ import Foundation
         work?.cancel()
         self.capture = nil
         do {
+            let started = ContinuousClock.now
             let data = try capture.finish()
+            let stream = current
             change(.transcribing, "voice-transcribe")
             work = Task { [weak self, recognize] in
                 do {
                     try Task.checkCancellation()
-                    let text = try await recognize(data)
+                    let text: String
+                    if let stream {
+                        text = try await stream.finish(data, fallback: recognize)
+                    } else {
+                        text = try await recognize(data)
+                    }
                     try Task.checkCancellation()
                     guard let self else { return }
                     self.work = nil
+                    self.current = nil
+                    let elapsed = started.duration(to: .now).components
+                    let ms = Int(elapsed.seconds) * 1000 + Int(elapsed.attoseconds / 1_000_000_000_000_000)
+                    DiagnosticLog.shared.write(.companionStage, fields: .init(stage: "voice-confirmed", elapsedMilliseconds: ms))
                     self.change(.idle, "voice-complete")
                     self.onText?(text)
                 } catch {
@@ -129,6 +105,8 @@ import Foundation
         guard active else { return }
         work?.cancel()
         work = nil
+        current?.cancel()
+        current = nil
         capture?.discard()
         capture = nil
         change(.idle, "voice-cancel")
@@ -136,6 +114,8 @@ import Foundation
 
     private func failed(_ error: Error) {
         let failure = error as? VoiceFailure ?? .invalidResponse
+        current?.cancel()
+        current = nil
         capture?.discard()
         capture = nil
         work = nil

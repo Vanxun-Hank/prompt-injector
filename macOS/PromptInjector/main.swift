@@ -29,7 +29,7 @@ if !ReviewSession.isolated, let index = CommandLine.arguments.firstIndex(of: "--
     } catch { fputs("Key import failed; input file retained.\n", stderr); exit(1) }
 }
 
-if CommandLine.arguments.contains("--verify-qwen-live") {
+if CommandLine.arguments.contains(where: { ["--verify-qwen-live", "--verify-qwen-long", "--verify-qwen-fallback"].contains($0) }) {
     guard !ReviewSession.isolated, CommandLine.arguments.count == 2 else { exit(2) }
     Task { exit(await QwenLive.run()) }
     dispatchMain()

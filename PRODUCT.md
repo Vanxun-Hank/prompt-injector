@@ -37,7 +37,7 @@
 
 ## Capabilities and Constraints
 
-伴侣小窗允许通过麦克风输入文字。用户确认后，Mac 直连北京业务空间的 qwen-audio-3.1-asr-flash-filetrans 转写录音，文字可继续编辑。发送消息仍使用 OpenAI。
+伴侣小窗允许通过麦克风输入文字。用户主动开始录音后，Mac 向北京业务空间的 qwen-audio-3.1-asr-flash-streaming 实时传输语音。确认后回填可编辑文字，实时识别失败时才使用 qwen-audio-3.1-asr-flash-filetrans 备用转写。发送消息仍使用 OpenAI。
 
 - Stage 1 已在当前 macOS / Codex 普通主输入框范围完成调用闭环与验收。阶段状态见 [roadmap](docs/roadmap.md)。
 - 打开 App、点击 Dock 或点按菜单栏图标时显示管理窗口。仅用唤醒快捷键呼出浮窗。右键或按住 Control 点按菜单栏图标可使用原菜单。

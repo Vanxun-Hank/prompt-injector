@@ -6,8 +6,14 @@ import XCTest
     @MainActor private final class Clip: VoiceCapture {
         var discarded = false
         var confirmed = 0
+        var pcm = Data([1])
+        var frames = Data()
+        func drainPCM() -> Data {
+            defer { frames = Data() }
+            return frames
+        }
         func level() -> Float? { 0.4 }
-        func finish() throws -> Data { confirmed += 1; return Data([1]) }
+        func finish() throws -> Data { confirmed += 1; return pcm }
         func discard() { discarded = true }
     }
 
@@ -17,6 +23,56 @@ import XCTest
             try await Task.sleep(for: .milliseconds(5))
         }
         XCTFail("Voice state did not settle")
+    }
+
+    func testLiveFramesBeforeConfirmAndOnlyOneDraftAfterConfirm() async throws {
+        let clip = Clip()
+        clip.pcm = Data(repeating: 1, count: 6800)
+        clip.frames = clip.pcm.prefix(6400)
+        var sent = Data()
+        let voice = CompanionVoice(start: { clip }, makeStream: {
+            StreamingDictation { frames in
+                for try await frame in frames { sent.append(frame) }
+                return "新文字"
+            }
+        }, recognize: { _ in XCTFail("unexpected fallback"); return "" })
+        let model = CompanionModel()
+        let view = CompanionSurface(model: model, voice: voice)
+        var edits = [CompanionAction]()
+        model.perform = { edits.append($0) }
+        model.state.draft = "保留"
+        view.microphone.onPress?()
+        try await waitUntil { sent.count == 6400 }
+        XCTAssertTrue(edits.isEmpty)
+        XCTAssertEqual(voice.phase, .listening)
+        view.sendButton.onPress?()
+        view.sendButton.onPress?()
+        try await waitUntil { !voice.active }
+        XCTAssertEqual(sent, clip.pcm)
+        XCTAssertEqual(clip.confirmed, 1)
+        XCTAssertEqual(edits, [.draft("保留新文字")])
+    }
+
+    func testStreamDisconnectThenSwitchDoesNotUploadFile() async throws {
+        let clip = Clip()
+        clip.frames = Data(repeating: 0, count: 3200)
+        var failed = false
+        let voice = CompanionVoice(start: { clip }, makeStream: {
+            StreamingDictation { frames in
+                for try await _ in frames { failed = true; throw URLError(.networkConnectionLost) }
+                return ""
+            }
+        }, recognize: { _ in XCTFail("cancelled before confirmation"); return "" })
+        let model = CompanionModel()
+        let view = CompanionSurface(model: model, voice: voice)
+        model.state = .init(sessionID: "a", draft: "旧草稿")
+        view.microphone.onPress?()
+        try await waitUntil { failed }
+        model.state = .init(sessionID: "b", draft: "新草稿")
+        XCTAssertFalse(voice.active)
+        XCTAssertTrue(clip.discarded)
+        XCTAssertEqual(clip.confirmed, 0)
+        XCTAssertEqual(view.input.string, "新草稿")
     }
 
     func testConfirmOnceAppendsEditableDraftWithoutSending() async throws {

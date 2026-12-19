@@ -1,10 +1,12 @@
 # 架构与数据流
 
-## Companion 语音输入 · 0.8.0
+## Companion 语音输入 · 0.8.1
 
 千问密钥与北京业务域名保存在独立的本机钥匙串项。导入使用已签名客户端的 `--import-qwen-key-file <北京业务域名>`，只读取当前用户的私有 Setup/qwen-api-key.txt。回读与原值不一致时禁止覆盖或清空文件。审查包不读取凭证、不启用录音。
 
-点击麦克风后申请系统授权。AVAudioRecorder 使用应用临时目录下的私有子目录，单声道 16 kHz WAV。取消或确认时清理录音文件，进程异常终止可能残留临时文件。只在用户确认后向北京业务空间申请上传凭证，使用百炼临时 OSS 上传，按异步任务结果回填文字。语音服务不接收对话或记忆。取消已提交的转写会停止客户端等待并丢弃迟到结果，无法撤销已上传的数据或费用。参见[临时文件](https://help.aliyun.com/zh/model-studio/get-temporary-file-url)和[录音识别](https://help.aliyun.com/zh/model-studio/non-realtime-speech-recognition-user-guide)。
+点击麦克风后申请系统授权。AVCaptureAudioDataOutput 在独立队列收集 16 kHz 单声道 PCM16，在本次录音期间保留内存副本，约每分钟 1.92 MB。首次授权后也只在主动开始录音时建立北京业务空间的 WebSocket。QwenStreaming 在 task-started 后发送 100 ms 帧，握手期间最多缓存 64 帧。实时接收时忽略心跳和临时预览，按 sentence_id 保存最终句。确认后补齐末帧、发送 finish-task，等 task-finished 后一次性回填。详见[客户端事件](https://help.aliyun.com/zh/model-studio/qwen-audio-asr-streaming-client-events)及[服务端事件](https://help.aliyun.com/zh/model-studio/qwen-audio-asr-streaming-server-events)。
+
+实时连接失败、缓冲溢出或确认后等待超出 3 秒时，仅对已确认录音组装 WAV，沿用 Filetrans 私有临时 OSS 上传与异步识别，最多一次。静音、无密钥及主动取消均不补传。取消会中止正在进行的客户端任务并丢弃迟到的结果。音频开始上传后无法撤回已发送的数据或费用，回退可能产生两次用量。语音服务不接收对话和记忆。参见[临时文件](https://help.aliyun.com/zh/model-studio/get-temporary-file-url)和[录音识别](https://help.aliyun.com/zh/model-studio/non-realtime-speech-recognition-user-guide)。
 
 文字走已有草稿流程，用户发送后才进入聊天请求。语音不写入本地会话库。回滚客户端不会删除钥匙串项或已保存的文字草稿。
 
