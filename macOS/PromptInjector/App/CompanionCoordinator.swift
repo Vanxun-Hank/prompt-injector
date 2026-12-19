@@ -17,6 +17,10 @@ import Foundation
     // failed snapshot until it can be committed, without resending to OpenAI.
     private var unsaved: [String: CompanionTurn] = [:]
     private var projectionRevision = 0
+    private var revealTask: Task<Void, Never>?
+    private var latest: CompanionTurn?
+    private var remaining: Substring = ""
+    private var step = 1
     private var stopping = false
     private var maintenance: Task<Void, Never>?
     private var pendingCount = 0
@@ -49,6 +53,14 @@ import Foundation
                 snapshot.turns[snapshot.turns.count - 1] = buffered
             }
             if projectionRevision == revision {
+                // Opening a different conversation invalidates the old rendering queue.
+                if let latest, snapshot.turns.last?.attemptID == latest.attemptID,
+                   let visible = model.state.turns.last, visible.attemptID == latest.attemptID,
+                   snapshot.turns.last?.sequence == latest.sequence {
+                    snapshot.turns[snapshot.turns.count - 1] = visible
+                } else {
+                    clearReveal()
+                }
                 model.state = snapshot
                 return
             }
@@ -59,6 +71,7 @@ import Foundation
         guard !stopping else { return }
         switch action {
         case .stop:
+            finishReveal()
             if let id = model.state.sessionID { streams[id]?.cancel() }
             return
         case .dismissError: model.state.error = nil; return
@@ -158,8 +171,8 @@ import Foundation
         return context
     }
 
-    // Batch deltas before touching SQLite and TextKit. Cancellation also flushes
-    // pending text. A replaced attempt cannot write through the store's sequence guard.
+    // Durability is independent of display cadence. A cancelled attempt always
+    // flushes its final text before another attempt may replace it.
     private func generate(_ turn: CompanionTurn) async {
         let operation = UUID()
         let writer = CompanionWriter(turn: turn, store: store) { [weak self] in self?.publish($0) }
@@ -214,7 +227,56 @@ import Foundation
         projectionRevision += 1
         guard model.state.sessionID == turn.sessionID, let current = model.state.turns.last,
               current.attemptID == turn.attemptID, current.sequence < turn.sequence else { return }
-        model.state.turns[model.state.turns.count - 1] = turn
+        guard !stopping, turn.status == .streaming || turn.status == .completed else {
+            clearReveal()
+            model.state.turns[model.state.turns.count - 1] = turn
+            return
+        }
+
+        // Received answers are cumulative. Slice only the undisplayed UTF-8 suffix,
+        // then advance by whole Characters (including emoji and combined marks).
+        let suffix = turn.answer.utf8.dropFirst(current.answer.utf8.count)
+        remaining = String(decoding: suffix, as: UTF8.self)[...]
+        latest = turn
+        // Drain a typical completion in at most ~20 frames. Long bursts catch up
+        // at a higher rate without a long artificial typewriter delay.
+        step = max(1, (remaining.count + 19) / 20)
+        if remaining.isEmpty { finishReveal(); return }
+        guard revealTask == nil else { return }
+        revealNext()
+        guard latest != nil else { return }
+        revealTask = Task { [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .milliseconds(17)) } catch { return }
+                guard let self, self.latest != nil else { return }
+                self.revealNext()
+            }
+        }
+    }
+
+    private func revealNext() {
+        guard let latest, var visible = model.state.turns.last,
+              visible.attemptID == latest.attemptID else { clearReveal(); return }
+        let slice = remaining.prefix(step)
+        if slice.endIndex == remaining.endIndex { finishReveal(); return }
+        visible.answer.append(contentsOf: slice)
+        remaining = remaining[slice.endIndex...]
+        model.state.turns[model.state.turns.count - 1] = visible
+    }
+
+    private func finishReveal() {
+        let target = latest
+        clearReveal()
+        if let target, model.state.turns.last?.attemptID == target.attemptID {
+            model.state.turns[model.state.turns.count - 1] = target
+        }
+    }
+
+    private func clearReveal() {
+        revealTask?.cancel()
+        revealTask = nil
+        latest = nil
+        remaining = ""
     }
 
     private func scheduleMaintenance(soon: Bool = false) {
@@ -262,6 +324,7 @@ import Foundation
 
     func shutdown() async -> Bool {
         stopping = true
+        finishReveal()
         maintenance?.cancel()
         draftSave?.cancel()
         await transition?.value
@@ -291,7 +354,8 @@ import Foundation
     private let store: CompanionStore
     private let publish: (CompanionTurn) -> Void
     private var turn: CompanionTurn
-    private var lastWrite: ContinuousClock.Instant?
+    private var pending: Task<Void, Never>?
+    private var deferredError: Error?
     init(turn: CompanionTurn, store: CompanionStore, publish: @escaping (CompanionTurn) -> Void) {
         self.turn = turn
         self.store = store
@@ -300,12 +364,26 @@ import Foundation
 
     func append(_ text: String) async throws {
         try Task.checkCancellation()
+        if let deferredError { throw deferredError }
+        guard !text.isEmpty else { return }
         turn.answer += text
-        if let lastWrite, lastWrite.duration(to: .now) < .milliseconds(60) { return }
-        try await persist()
+        if turn.sequence == 0 { try await persist(); return }
+        // Flush the tail even if the network falls silent after this delta.
+        guard pending == nil else { return }
+        pending = Task {
+            defer { pending = nil }
+            repeat {
+                do { try await Task.sleep(for: .milliseconds(40)) } catch { return }
+                let length = turn.answer.utf8.count
+                do { try await persist() } catch { deferredError = error; return }
+                if length == turn.answer.utf8.count { return }
+            } while !Task.isCancelled
+        }
     }
 
     func finish(status: CompanionTurn.Status, error: String?) async throws {
+        pending?.cancel()
+        await pending?.value
         turn.status = status
         turn.error = error
         try await persist()
@@ -323,8 +401,8 @@ import Foundation
         var next = turn
         next.sequence += 1
         guard try await store.update(next) else { throw CompanionStoreError.changed }
-        turn = next
-        lastWrite = .now
+        // More text can arrive while the actor commits this snapshot.
+        turn.sequence = next.sequence
         publish(next)
     }
 }

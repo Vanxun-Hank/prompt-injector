@@ -13,6 +13,17 @@ private actor ScriptedChat: CompanionAPI {
     func chat(_ turn: CompanionTurn, context: CompanionContext,
               receive: @escaping @Sendable (String) async throws -> Void) async throws {
         calls += 1
+        if turn.prompt.hasPrefix("burst:") {
+            try await receive(String(turn.prompt.dropFirst(6)))
+            return
+        }
+        if turn.prompt.hasPrefix("mixed:") {
+            for part in ["中文拼音", " & Swift", " 编程", "示例一", "👩🏽‍💻保持", "英文与中文", "格式。", "Test finished."] {
+                try await receive(part)
+                try await Task.sleep(for: .milliseconds(28))
+            }
+            return
+        }
         try await receive("前")
         try await receive("后")
         sentLast = true
@@ -180,5 +191,78 @@ private actor ScriptedChat: CompanionAPI {
         let reopened = try await CompanionStore(url: url).state(limit: 1)
         XCTAssertEqual(reopened.turns.last?.status, .failed)
         XCTAssertEqual(reopened.turns.last?.answer, "前")
+    }
+
+    func testShortBurstAndMixedStreamAreDisplayedProgressively() async throws {
+        let payload = String(repeating: "翻译一段中英文混排。", count: 4)
+        let mixed = "中文拼音 & Swift 编程示例一👩🏽‍💻保持英文与中文格式。Test finished."
+        for (kind, expected) in [("burst",payload), ("mixed", mixed)] {
+            let (runtime, _, url) = try await setupRuntime()
+            let model = runtime.model
+            var frames: [(Int,TimeInterval)] = []
+            var seen = ""
+            let start = ProcessInfo.processInfo.systemUptime
+            model.changed = { [weak model] in
+                guard let answer = model?.state.turns.last?.answer, answer != seen else { return }
+                XCTAssertTrue(expected.hasPrefix(answer) && answer.hasPrefix(seen))
+                frames.append((answer.count - seen.count, (ProcessInfo.processInfo.systemUptime - start) * 1000))
+                seen = answer
+            }
+            model.perform(.send(kind + ":" + expected))
+            try await waitFor { model.state.turns.last?.status == .completed }
+            XCTAssertEqual(seen, expected)
+            let gaps = zip(frames, frames.dropFirst()).map { $1.1 - $0.1 }.sorted()
+            let p95 = gaps.isEmpty ? 0 : gaps[Int(Double(gaps.count - 1) * 0.95)]
+            print("Companion \(kind) chars=\(expected.count) increments=\(frames.map { $0.0 }) firstMS=\(Int(frames.first?.1 ?? 0)) p95GapMS=\(Int(p95)) endMS=\(Int(frames.last?.1 ?? 0))")
+            XCTAssertGreaterThanOrEqual(frames.count, 5)
+            XCTAssertLessThanOrEqual(frames.map { $0.0 }.max() ?? 0, expected.count / 5)
+            let reopened = try await CompanionStore(url: url).state(limit: 1)
+            XCTAssertEqual(reopened.turns.first?.answer, expected)
+        }
+    }
+
+    func testLastDeltaDoesNotWaitForAnotherNetworkPacket() async throws {
+        let (runtime, api, _) = try await setupRuntime()
+        runtime.model.perform(.send("A"))
+        try await waitFor { await api.sentLast }
+        try await Task.sleep(for: .milliseconds(250))
+        XCTAssertEqual(runtime.model.state.turns.last?.answer, "前后")
+        XCTAssertTrue(runtime.model.state.streaming)
+        await api.release()
+        try await waitFor { runtime.model.state.turns.last?.status == .completed }
+    }
+
+    func testSwitchDiscardsQueuedFramesAndRestoresCompleteAnswer() async throws {
+        let (runtime, _, _) = try await setupRuntime()
+        let model = runtime.model
+        let id = try XCTUnwrap(model.state.sessionID)
+        let text = String(repeating: "中英混排 e\u{301}👩🏽‍💻", count: 28)
+        model.perform(.send("burst:" + text))
+        try await waitFor { model.state.turns.last?.answer.isEmpty == false }
+        XCTAssertNotEqual(model.state.turns.last?.answer, text)
+        model.perform(.newSession)
+        try await waitFor { !model.state.busy && model.state.sessionID != id }
+        model.perform(.draft("下一条草稿"))
+        try await Task.sleep(for: .milliseconds(400))
+        XCTAssertTrue(model.state.turns.isEmpty)
+        XCTAssertEqual(model.state.draft, "下一条草稿")
+        model.perform(.open(id))
+        try await waitFor { !model.state.busy }
+        XCTAssertEqual(model.state.turns.last?.answer, text)
+        XCTAssertEqual(model.state.turns.last?.status, .completed)
+    }
+
+    func testStopDuringBufferedDisplayLeavesNoLateFrames() async throws {
+        let (runtime, _, _) = try await setupRuntime()
+        let model = runtime.model
+        let text = String(repeating: "完整接收，分段显示。", count: 8)
+        model.perform(.send("burst:" + text))
+        try await waitFor { model.state.turns.last?.answer.isEmpty == false }
+        model.perform(.stop)
+        try await waitFor { !model.state.streaming }
+        let stopped = try XCTUnwrap(model.state.turns.last)
+        XCTAssertEqual(stopped.answer, text)
+        try await Task.sleep(for: .milliseconds(400))
+        XCTAssertEqual(model.state.turns.last, stopped)
     }
 }
