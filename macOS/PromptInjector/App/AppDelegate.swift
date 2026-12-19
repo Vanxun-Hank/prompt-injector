@@ -67,7 +67,9 @@ import Carbon
         if !ReviewSession.isolated { registerShortcut() }
         if companionKey == nil { installCompanionFallback() }
         let args = CommandLine.arguments
-        if args.contains("--manage") || !args.contains("--start-hidden") {
+        if !ReviewSession.isolated && args.contains("--companion") {
+            toggleCompanion()
+        } else if args.contains("--manage") || !args.contains("--start-hidden") {
             openManagement()
         } else {
             DiagnosticLog.shared.write(.managementWindowState, fields: .init(stage: "start-hidden"))
