@@ -35,6 +35,8 @@ struct CompanionSSE {
     private var payload = Data()
     private var latestEvent = -1
     private var hasContent = false
+    private var refused = false
+    private(set) var tokens: Int?
     private var size = 0
     private(set) var finished = false
     private static let maxRecord = 2_000_000
@@ -69,11 +71,15 @@ struct CompanionSSE {
         switch type {
         case "response.output_text.delta", "response.refusal.delta":
             guard let delta = event["delta"] as? String else { throw CompanionFailure.invalid }
+            if type == "response.refusal.delta" { refused = true }
             size += delta.utf8.count
             guard size <= 1_000_000 else { throw CompanionFailure.incomplete }
             if !hasContent { hasContent = !delta.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
             return delta
+        case "response.refusal.done": refused = true
         case "response.completed":
+            tokens = (response?["usage"] as? [String: Any])?["total_tokens"] as? Int
+            guard !refused else { throw CompanionFailure.refused }
             guard response?["status"] as? String == "completed" else { throw CompanionFailure.incomplete }
             guard hasContent else { throw CompanionFailure.invalid }
             finished = true
@@ -90,8 +96,11 @@ struct CompanionSSE {
 final class CompanionOpenAI: CompanionAPI {
     private let key: @Sendable () throws -> String
     private let session: URLSession
+    private let reportUsage: (@Sendable (Int) -> Void)?
     init(key: @escaping @Sendable () throws -> String = { try OpenAIKeychain.read() },
-         configuration: URLSessionConfiguration = .ephemeral) {
+         configuration: URLSessionConfiguration = .ephemeral,
+         reportUsage: (@Sendable (Int) -> Void)? = nil) {
+        self.reportUsage = reportUsage
         self.key = key
         configuration.urlCache = nil
         configuration.httpCookieStorage = nil
@@ -153,7 +162,10 @@ final class CompanionOpenAI: CompanionAPI {
                 try Task.checkCancellation()
                 try await receive(text)
             }
-            if decoder.finished { return }
+            if decoder.finished {
+                if let tokens = decoder.tokens { reportUsage?(tokens) }
+                return
+            }
         }
         throw CompanionFailure.interrupted
     }
@@ -166,6 +178,11 @@ final class CompanionOpenAI: CompanionAPI {
         let (body, response) = try await session.data(for: request)
         try Task.checkCancellation()
         try Self.check(response, body: body)
+        if let reportUsage,
+           let envelope = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any],
+           let usage = envelope["usage"] as? [String: Any], let total = usage["total_tokens"] as? Int {
+            reportUsage(total)
+        }
         return try OpenAIExperienceClient.responseText(body)
     }
 

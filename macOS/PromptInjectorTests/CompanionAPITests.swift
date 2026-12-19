@@ -96,4 +96,16 @@ final class CompanionAPITests: XCTestCase {
         let proposals = try await api.extract(.init(dream: false, revision: 0, cursor: 0, through: 1, turns: [turn], memories: []))
         XCTAssertEqual(proposals.first?.sources, ["T"])
     }
+
+    func testRefusalIsShownButNotAcceptedAsLearnableCompletion() async throws {
+        let response = part.replacingOccurrences(of: "output_text.delta", with: "refusal.delta") + done
+        CompanionHTTPStub.handler = { _ in (200, response) }
+        let received = CompanionText()
+        do {
+            try await api().chat(turn, context: .init()) { await received.append($0) }
+            XCTFail("Refused output must not be treated as an answer")
+        } catch { XCTAssertEqual(error as? CompanionFailure, .refused) }
+        let value = await received.text
+        XCTAssertEqual(value, "试验🖋")
+    }
 }

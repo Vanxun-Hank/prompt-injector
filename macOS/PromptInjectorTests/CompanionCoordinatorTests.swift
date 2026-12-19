@@ -146,4 +146,39 @@ private actor ScriptedChat: CompanionAPI {
         let count = await api.calls
         XCTAssertEqual(count, 0)
     }
+
+    func testFailedCompletionCommitDoesNotStrandAStreamingTurn() async throws {
+        let (runtime, _, url) = try await setupRuntime()
+        let db = try CompanionSQLite(url: url, log: nil)
+        try db.execute("CREATE TRIGGER fault BEFORE INSERT ON completed BEGIN SELECT RAISE(ABORT,'fixture'); END")
+        let model = runtime.model
+        model.perform(.send("B"))
+        try await waitFor { model.state.error != nil || model.state.turns.last?.status == .failed }
+        XCTAssertFalse(model.state.streaming)
+        XCTAssertEqual(model.state.turns.last?.answer, "前后")
+        XCTAssertEqual(model.state.turns.last?.status, .failed)
+        try db.execute("DROP TRIGGER fault")
+        guard !model.state.streaming else { return }
+        model.perform(.retry)
+        try await waitFor { model.state.turns.first?.status == .completed }
+        XCTAssertEqual(model.state.turns.count, 1)
+    }
+
+    func testPersistentWriteFaultBlocksQuitUntilRecoveryWithoutResend() async throws {
+        let (runtime, api, url) = try await setupRuntime()
+        let db = try CompanionSQLite(url: url, log: nil)
+        try db.execute("CREATE TRIGGER fault BEFORE UPDATE ON turns BEGIN SELECT RAISE(ABORT,'fixture'); END")
+        runtime.model.perform(.send("B"))
+        try await waitFor { runtime.model.state.turns.last?.status == .failed }
+        let quit = await runtime.shutdown()
+        XCTAssertFalse(quit)
+        try db.execute("DROP TRIGGER fault")
+        let recovered = await runtime.shutdown()
+        XCTAssertTrue(recovered)
+        let calls = await api.calls
+        XCTAssertEqual(calls, 1)
+        let reopened = try await CompanionStore(url: url).state(limit: 1)
+        XCTAssertEqual(reopened.turns.last?.status, .failed)
+        XCTAssertEqual(reopened.turns.last?.answer, "前")
+    }
 }

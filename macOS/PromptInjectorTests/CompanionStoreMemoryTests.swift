@@ -49,4 +49,14 @@ extension CompanionStoreTests {
         let list = try await store.memories()
         XCTAssertEqual(list.map(\.text), ["Answer in English"])
     }
+
+    func testNewTopicInSameSessionOverridesPreviousSubject() async throws {
+        let store = try CompanionStore(url: url)
+        try await store.memory(.importMemory("翻译论文时提供中英对照"))
+        let id = try await newSession(store)
+        try await completed(store, id, "请翻译论文")
+        let menu = try await store.start(sessionID: id, prompt: "翻译这份菜单", retry: false)
+        let ctx = try await store.context(for: menu, budget: 400)
+        XCTAssertTrue(ctx.memories.isEmpty)
+    }
 }

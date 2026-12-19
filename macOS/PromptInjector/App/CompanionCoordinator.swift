@@ -13,6 +13,9 @@ import Foundation
     private var draftDirty = false
     private var pageSize = 24
     private var streams: [String: Task<Void, Never>] = [:]
+    // A disk error must not orphan the turn in "streaming". Keep the exact
+    // failed snapshot until it can be committed, without resending to OpenAI.
+    private var unsaved: [String: CompanionTurn] = [:]
     private var projectionRevision = 0
     private var stopping = false
     private var maintenance: Task<Void, Never>?
@@ -41,7 +44,10 @@ import Foundation
         // the final check and observer notification on the main actor.
         while true {
             let revision = projectionRevision
-            let snapshot = try await store.state(limit: pageSize)
+            var snapshot = try await store.state(limit: pageSize)
+            if let last = snapshot.turns.last, let buffered = unsaved[last.attemptID] {
+                snapshot.turns[snapshot.turns.count - 1] = buffered
+            }
             if projectionRevision == revision {
                 model.state = snapshot
                 return
@@ -108,6 +114,7 @@ import Foundation
             pageSize = 24
         case .send, .retry:
             guard let id = model.state.sessionID, streams[id] == nil else { throw CompanionStoreError.busy }
+            if let attempt = model.state.turns.last?.attemptID { try await flushAnswer(attempt) }
             let prompt: String
             if case .send(let text) = action { prompt = text } else { prompt = model.state.turns.last?.prompt ?? "" }
             guard prompt.utf8.count <= budget else { throw CompanionFailure.context }
@@ -176,7 +183,14 @@ import Foundation
             try await writer.finish(status: status, error: failure)
         } catch {
             status = .failed
-            if model.state.sessionID == turn.sessionID { display(error, stage: "save-answer") }
+            log?.write(.companionFailed, level: .error, operationID: operation, fields: .init(stage: "save-answer"))
+            let receipt = writer.failedSnapshot(Self.message(for: error))
+            unsaved[turn.attemptID] = receipt
+            publish(receipt)
+            do { try await flushAnswer(turn.attemptID) }
+            catch {
+                log?.write(.companionFailed, level: .error, operationID: operation, fields: .init(stage: "pending-answer"))
+            }
         }
         streams.removeValue(forKey: turn.sessionID)
         let event: DiagnosticEvent = status == .completed ? .generationFinished :
@@ -187,6 +201,13 @@ import Foundation
             scheduleMaintenance(soon: pendingCount >= 5 || ["记住", "以后", "今后", "remember", "always"]
                 .contains { turn.prompt.localizedCaseInsensitiveContains($0) })
         } else if needsMaintenance { scheduleMaintenance() }
+    }
+
+    private func flushAnswer(_ attempt: String) async throws {
+        guard let turn = unsaved[attempt] else { return }
+        let accepted = try await store.update(turn)
+        guard accepted || unsaved[attempt] == nil else { throw CompanionStoreError.changed }
+        unsaved.removeValue(forKey: attempt)
     }
 
     private func publish(_ turn: CompanionTurn) {
@@ -255,6 +276,13 @@ import Foundation
         requests.forEach { $0.cancel() }
         for request in requests { await request.value }
         await maintenance?.value
+        do {
+            for attempt in Array(unsaved.keys) { try await flushAnswer(attempt) }
+        } catch {
+            stopping = false
+            display(error, stage: "drain-answer")
+            return false
+        }
         return true
     }
 }
@@ -281,6 +309,14 @@ import Foundation
         turn.status = status
         turn.error = error
         try await persist()
+    }
+
+    func failedSnapshot(_ message: String) -> CompanionTurn {
+        var snapshot = turn
+        snapshot.sequence += 1
+        snapshot.status = .failed
+        snapshot.error = message
+        return snapshot
     }
 
     private func persist() async throws {
