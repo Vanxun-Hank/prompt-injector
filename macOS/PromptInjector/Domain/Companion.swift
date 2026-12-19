@@ -43,3 +43,30 @@ enum CompanionAction: Equatable, Sendable {
     var changed: (() -> Void)?
     var perform: (CompanionAction) -> Void = { _ in }
 }
+
+struct CompanionContext: Sendable {
+    var summary = ""
+    var history: [CompanionTurn] = [] // earlier complete turns, oldest first, excludes current
+    var memories: [CompanionMemory] = []
+    var job: CompanionCompaction? = nil
+}
+struct CompanionCompaction: Sendable {
+    let sessionID: String
+    let boundary: String?  // previous last summarized turn ID
+    let previous: String
+    let turns: [CompanionTurn] // complete turns to fold into summary
+}
+struct CompanionBatch: Sendable {
+    let dream: Bool
+    let revision: Int
+    let cursor: Int
+    let through: Int
+    let turns: [CompanionTurn]
+    let memories: [CompanionMemory]
+}
+struct CompanionProposal: Codable, Sendable {
+    let text: String
+    let sources: [String]  // turn IDs
+    let replaces: [String] // IDs of strictly synonymous memories
+    let conflict: String?  // existing ID; never overwrite
+}
