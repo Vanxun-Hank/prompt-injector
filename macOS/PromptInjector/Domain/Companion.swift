@@ -1,0 +1,45 @@
+import Foundation
+
+struct CompanionHistory: Equatable, Sendable {
+    let id: String
+    let title: String
+}
+struct CompanionMemory: Equatable, Sendable {
+    let id: String
+    let text: String
+    var version: Int = 1
+    var conflict: String? = nil
+}
+struct CompanionTurn: Equatable, Sendable {
+    enum Status: String, Sendable { case streaming, completed, cancelled, failed, interrupted }
+    let sessionID: String
+    let id: String
+    let attemptID: String
+    let prompt: String
+    var answer: String = ""
+    var sequence: Int = 0
+    var status: Status = .streaming
+    var error: String? = nil
+}
+struct CompanionState: Equatable, Sendable {
+    var sessionID: String? = nil
+    var draft = ""
+    var turns: [CompanionTurn] = [] // oldest first, bounded tail
+    var hasEarlier = false
+    var history: [CompanionHistory] = []
+    var memories: [CompanionMemory] = []
+    var error: String? = nil
+    var busy = false // short-lived transition, not streaming
+    var streaming: Bool { turns.last?.status == .streaming }
+}
+enum CompanionAction: Equatable, Sendable {
+    case draft(String), send(String), stop, retry, newSession, open(String), earlier
+    case importMemory(String), editMemory(CompanionMemory, String), deleteMemory(CompanionMemory)
+    case resolve(CompanionMemory, accept: Bool)
+    case dismissError
+}
+@MainActor final class CompanionModel {
+    var state = CompanionState() { didSet { changed?() } }
+    var changed: (() -> Void)?
+    var perform: (CompanionAction) -> Void = { _ in }
+}
