@@ -63,7 +63,7 @@ Only the shortcut opens the launcher. Right-click or Control-click the menu bar 
 
 ## Companion
 
-Press **Option + Space** and type your question. If another app owns the shortcut, right-click the Prompt Injector menu bar icon and choose **伴侣窗口**. Return sends a message to OpenAI from the chat composer. Shift + Return inserts a line break, Command + Period stops the answer, and Escape hides the window. Command + N starts a separate conversation. The clock opens earlier chats. The memory button opens editable personal preferences, including text you paste and confirm from ChatGPT.
+Press **Option + Space** and type your question. If another app owns the shortcut, right-click the Prompt Injector menu bar icon and choose **伴侣窗口**. Return sends a message to OpenAI from the chat composer. Shift + Return inserts a line break, Command + Period stops the answer, and Escape hides the window. Command + N starts a separate conversation. Hover over the panel to reveal Close and New Chat. In the main management window, select **历史对话** to resume an earlier chat or **个人记忆** to import, edit and remove preferences. The floating window only handles reading and writing.
 
 Companion saves chats and drafts locally. It summarizes older turns for long conversations and learns preferences from recent messages. When idle it can compare excerpts across chats. These background requests use the same paid API. Removing a preference leaves original chat messages intact. [Development checks and limitations](docs/companion-verification.md).
 

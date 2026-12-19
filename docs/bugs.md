@@ -1,5 +1,11 @@
 # Bug 与回归记录
 
+## Companion 的流式尾段与排版 · 2026-12-19
+
+- V31。此前写库和界面刷新共用 60 ms 门槛。一次到达的 40 字在一帧出现，短时间连到两段后若服务停顿，尾段必须等下次回调才显示。用可控流复现 5 条失败断言，再加入独立尾段提交与分帧显示。入口见 testShortBurstAndMixedStreamAreDisplayedProgressively、testLastDeltaDoesNotWaitForAnotherNetworkPacket、testSwitchDiscardsQueuedFramesAndRestoresCompleteAnswer、testStopDuringBufferedDisplayLeavesNoLateFrames。
+- V29、V30。最小尺寸的输入区高度上限导致三行草稿被截断，中文紧贴 Markdown 强调标记时会直接显示星号。用 testMinimumWindowFitsThreeDraftLinesAboveControls 和 testStrongPunctuationTouchingCJKAndOpenMarker 覆盖。表格与代码围栏保留增量和终态两种渲染检查。
+- V32。管理页隐藏视图未获得尺寸时，对空矩形直接缩进会产生无限坐标。先检查可用尺寸再排版，CompanionManagementTests 复核后无对应警告。管理侧栏的系统符号使用深色背景下可见的前景色。
+
 ## V27 · 拼音与聊天占位文字重叠 · 2026-12-19
 
 用户截图显示首个拼音字母与「输入消息」叠在一起。核对预览构建 20261219T042437Z 与直连构建 20261219T043050Z，两者均使用同一输入控件。正常组字不会发出提交文字的 textDidChange 通知，等到该通知才隐藏提示会漏掉输入法的临时文本。此路径没有发送请求或插入操作 ID。
