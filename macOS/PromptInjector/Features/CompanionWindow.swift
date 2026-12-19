@@ -393,7 +393,7 @@ private final class CompanionPanel: NSPanel {
         let width = bounds.width, height = bounds.height
         guard width >= 260, height >= 80 else { return }
         let warning: CGFloat = error.isHidden ? 0 : 26
-        let composerHeight = min(self.composerHeight, 90 + max(0, (height - 300) * 0.4) + warning)
+        let composerHeight = min(self.composerHeight, max(142 + warning, height - 152))
         composer.frame = .init(x: 16, y: height - composerHeight - 16, width: width - 32, height: composerHeight)
         let edge: CGFloat = compact ? 0 : 16
         let toolsY = height - edge - 46

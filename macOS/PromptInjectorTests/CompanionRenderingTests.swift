@@ -291,4 +291,34 @@ final class CompanionRenderingTests: XCTestCase {
         row.apply(turn, last: true, busy: false)
         XCTAssertEqual(row.answerViews.last?.string, "print(0)\n``")
     }
+
+    @MainActor func testStrongPunctuationTouchingCJKAndOpenMarker() throws {
+        let value = CompanionMarkdown.render(.text("在**计算机网络（Computer Networking）**中："))
+        XCTAssertEqual(value.string, "在计算机网络（Computer Networking）中：")
+        let bold = try XCTUnwrap(value.attribute(.font, at: 3, effectiveRange: nil) as? NSFont)
+        let plain = try XCTUnwrap(value.attribute(.font, at: 0, effectiveRange: nil) as? NSFont)
+        XCTAssertGreaterThan(NSFontManager.shared.weight(of: bold), NSFontManager.shared.weight(of: plain))
+        let row = CompanionTurnView()
+        var turn = CompanionTurn(sessionID: "s", id: "r", attemptID: "a", prompt: "问题", answer: "在**计算机网络")
+        row.apply(turn, last: true, busy: false)
+        XCTAssertEqual(row.answerViews.first?.string, "在计算机网络")
+        turn.status = .cancelled
+        row.apply(turn, last: true, busy: false)
+        XCTAssertEqual(row.answerViews.first?.string, "在**计算机网络")
+        XCTAssertEqual(CompanionMarkdown.render(.text("代码 `**`")).string, "代码 **")
+    }
+
+    @MainActor func testMinimumWindowFitsThreeDraftLinesAboveControls() throws {
+        let model = CompanionModel()
+        let surface = CompanionSurface(model: model)
+        surface.frame = .init(origin: .zero, size: CompanionGeometry.minimum)
+        model.state = .init(sessionID: "s", draft: "第一行\n第二行\n第三行", turns: [
+            .init(sessionID: "s", id: "t", attemptID: "a", prompt: "问题", status: .completed)
+        ])
+        surface.layoutSubtreeIfNeeded()
+        let scroll = try XCTUnwrap(surface.input.enclosingScrollView)
+        XCTAssertGreaterThanOrEqual(scroll.contentSize.height, 54)
+        XCTAssertLessThanOrEqual(scroll.frame.maxY, surface.memoryButton.frame.minY)
+        XCTAssertFalse(surface.composer.frame.intersects(surface.transcript.frame))
+    }
 }

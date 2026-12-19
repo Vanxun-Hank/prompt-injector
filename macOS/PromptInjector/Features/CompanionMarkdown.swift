@@ -61,12 +61,36 @@ enum CompanionMarkdown {
                 result.append(.table([cells(line)]))
                 break
             } else {
-                if !paragraph.isEmpty || !stripped.isEmpty { paragraph.append(line) }
+                if !paragraph.isEmpty || !stripped.isEmpty {
+                    paragraph.append(streaming && i == lines.count - 1 ? preview(line) : line)
+                }
                 i += 1
             }
         }
         flush()
         return result
+    }
+
+    // A provisional close lets the active line keep its emphasis while streaming.
+    // Final and stopped answers are always rendered again from the exact source.
+    private static func preview(_ line: String) -> String {
+        guard !line.contains("\\"), !line.contains("$") else { return line }
+        if line.contains("`") {
+            if line.filter({ $0 == "`" }).count % 2 == 1, !line.hasSuffix("`") { return line + "`" }
+            return line
+        }
+        guard line.contains("**") else { return line }
+        let parts = line.components(separatedBy: "**")
+        guard parts.count.isMultiple(of: 2), let last = parts.last else { return line }
+        if last.isEmpty { return String(line.dropLast(2)) }
+        if last.first?.isWhitespace == false { return line + (last.hasSuffix("*") ? "*" : "**") }
+        return line
+    }
+
+    static func startsWithHeading(_ text: String) -> Bool {
+        guard let first = text.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false).first else { return false }
+        return first.hasPrefix("# ") || first.hasPrefix("## ") || first.hasPrefix("### ")
+            || (first.count > 4 && first.hasPrefix("**") && first.hasSuffix("**"))
     }
 
     private static func tableHeader(_ line: String, separator: String) -> [String]? {
@@ -133,6 +157,7 @@ enum CompanionMarkdown {
             let paragraph = normal.mutableCopy() as! NSMutableParagraphStyle
             paragraph.paragraphSpacingBefore = 15
             var separated = false
+            var afterTitle = false
             for source in body.components(separatedBy: "\n") {
                 if source.allSatisfy(\.isWhitespace) {
                     separated = result.length > 0
@@ -149,6 +174,11 @@ enum CompanionMarkdown {
                 let number = line.prefix(while: { $0.isNumber })
                 let ordered = !number.isEmpty && line.dropFirst(number.count).hasPrefix(". ")
                 var style = separated ? paragraph : normal
+                if afterTitle && separated {
+                    style = normal.mutableCopy() as! NSMutableParagraphStyle
+                    style.paragraphSpacingBefore = 31
+                }
+                afterTitle = result.length == 0 && (isHeading || startsWithHeading(source))
                 if bullet || ordered {
                     let item = normal.mutableCopy() as! NSMutableParagraphStyle
                     let offset = CGFloat(min(8, spaces.count)) * 5
@@ -183,6 +213,17 @@ enum CompanionMarkdown {
                 .font: NSFont.systemFont(ofSize: size, weight: prominent ? .semibold : .regular),
                 .foregroundColor: Theme.text
             ])
+        }
+        // CommonMark treats the closing stars after a full-width bracket adjacent
+        // to Chinese as literal punctuation. Preserve bold labels in mixed scripts.
+        if line.contains("**"), !line.contains("`"), !line.contains("***") {
+            let parts = line.components(separatedBy: "**")
+            if parts.count > 2 && !parts.count.isMultiple(of: 2) {
+                for (index, part) in parts.enumerated() where !part.isEmpty {
+                    result.append(inline(part, size: size, prominent: prominent || !index.isMultiple(of: 2)))
+                }
+                return result
+            }
         }
         let parsed = (try? AttributedString(markdown: line,
             options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(line)
