@@ -109,4 +109,51 @@ final class CompanionRenderingTests: XCTestCase {
         view.apply(.init(sessionID: "B"))
         XCTAssertTrue(view.rows.isEmpty)
     }
+
+    @MainActor func testRetryOnlyForNonSuccessfulFinalAttempt() throws {
+        let row = CompanionTurnView()
+        var turn = CompanionTurn(sessionID: "A", id: "t1", attemptID: "1", prompt: "question")
+        for state: CompanionTurn.Status in [.streaming, .cancelled, .interrupted, .failed, .completed] {
+            turn.status = state
+            row.apply(turn, last: true, busy: false)
+            XCTAssertEqual(row.retryButton.isHidden, state == .streaming || state == .completed)
+            row.apply(turn, last: false, busy: false)
+            XCTAssertTrue(row.retryButton.isHidden)
+        }
+    }
+
+    @MainActor func testMarkdownSpacingOnlyBetweenParagraphs() throws {
+        let body = "答复\n\n**词语用法**\n\n- 示例"
+        let text = CompanionMarkdown.render(.text(body))
+        XCTAssertEqual(text.string, "答复\n词语用法\n• 示例")
+        let title = (text.string as NSString).range(of: "词语用法")
+        let style = try XCTUnwrap(text.attribute(.paragraphStyle, at: title.location, effectiveRange: nil) as? NSParagraphStyle)
+        XCTAssertGreaterThan(style.paragraphSpacingBefore, 0)
+        XCTAssertLessThan(style.paragraphSpacingBefore, 16)
+        let source = body + "\n\n```swift\nlet x = 1\n\nlet y = 2\n```\n\n| C | D |\n|--|--|\n\n"
+        XCTAssertEqual(CompanionMarkdown.blocks(source), [
+            .text(body), .code(language: "swift", body: "let x = 1\n\nlet y = 2"), .table([["C","D"]])
+        ])
+    }
+
+    @MainActor func testNarrowAnswerAndWideTableFitOrScroll() throws {
+        let row = CompanionTurnView()
+        let url = "https://example.org/" + String(repeating: "abc", count: 90)
+        let source = "多行说明\n\n" + url + "\n\n|短|第二列|\n|--|--|\n|文|" + url + "|"
+        row.apply(.init(sessionID: "s", id: "r", attemptID: "a", prompt: url, answer: source, status: .failed,
+                        error: String(repeating: "网络响应异常。", count: 10)), last: true, busy: false)
+        let height = row.measure(328)
+        XCTAssertEqual(row.answerViews.count, 2)
+        XCTAssertLessThanOrEqual(row.question.bounds.width, 328)
+        XCTAssertGreaterThan(row.question.bounds.height, 90)
+        let answer = try XCTUnwrap(row.answerViews.first)
+        XCTAssertGreaterThan(answer.bounds.height, 100)
+        let table = try XCTUnwrap(row.answerViews.last)
+        let viewport = try XCTUnwrap(table.enclosingScrollView)
+        XCTAssertGreaterThan(table.bounds.width, viewport.bounds.width)
+        XCTAssertTrue(viewport.hasHorizontalScroller)
+        XCTAssertLessThanOrEqual(row.retryButton.frame.maxY, height)
+        XCTAssertLessThanOrEqual(row.copyButton.frame.maxY, height)
+        XCTAssertTrue(row.retryButton.isEnabled)
+    }
 }

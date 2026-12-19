@@ -135,7 +135,7 @@ private final class CompanionBlockView: FlippedView {
     required init?(coder: NSCoder) { fatalError() }
 
     func apply(_ value: CompanionTurn, last: Bool, busy: Bool) {
-        retryButton.isHidden = !last || value.status == .streaming
+        retryButton.isHidden = !last || value.status == .streaming || value.status == .completed
         retryButton.isEnabled = !busy
         guard value != turn else { return }
         if turn?.prompt != value.prompt {
@@ -175,7 +175,8 @@ private final class CompanionBlockView: FlippedView {
         bubble.frame = .init(x: width - w - 24, y: 0, width: w + 24, height: h + 14)
         question.frame = .init(x: 12, y: 7, width: w, height: h)
         var y = bubble.frame.maxY + 14
-        for block in blocks {
+        for (index, block) in blocks.enumerated() {
+            if index > 0 { y += 6 }
             let height = block.measure(width)
             block.frame = .init(x: 0, y: y, width: width, height: height)
             y += height + 6
