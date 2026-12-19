@@ -12,7 +12,17 @@ if !ReviewSession.isolated, let index = CommandLine.arguments.firstIndex(of: "--
     } catch { fputs("Key import failed; input file retained.\n", stderr); exit(1) }
 }
 
+if CommandLine.arguments.contains("--verify-companion-live") {
+    guard !ReviewSession.isolated else { exit(2) }
+    Task { await CompanionLive.run(remainingOnly: CommandLine.arguments.contains("--edge-cases-only")) }
+    dispatchMain()
+}
+
 MainActor.assumeIsolated {
+    if ReviewSession.isolated && CommandLine.arguments.contains("--qa-companion-offscreen") {
+        do { try CompanionOffscreen.run(); exit(0) }
+        catch { fputs("Companion layout verification failed.\n", stderr); exit(1) }
+    }
     let application = NSApplication.shared
     let delegate = AppDelegate()
     application.delegate = delegate

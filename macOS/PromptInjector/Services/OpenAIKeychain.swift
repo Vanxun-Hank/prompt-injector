@@ -1,5 +1,6 @@
 import Foundation
 import Security
+import LocalAuthentication
 import Darwin
 
 enum OpenAIKeychain {
@@ -22,6 +23,10 @@ enum OpenAIKeychain {
 
     static func read() throws -> String {
         try APIKeychain.read(service: service, missing: GenerationFailure.missingKey)
+    }
+
+    static func readWithoutInteraction() throws -> String {
+        try APIKeychain.read(service: service, missing: GenerationFailure.missingKey, interactive: false)
     }
 
     static func importSetupFile() throws {
@@ -49,8 +54,13 @@ private enum APIKeychain {
          kSecAttrAccount as String: "api-key"]
     }
 
-    static func read(service: String, missing: Error) throws -> String {
+    static func read(service: String, missing: Error, interactive: Bool = true) throws -> String {
         var query = query(service: service)
+        if !interactive {
+            let context = LAContext()
+            context.interactionNotAllowed = true
+            query[kSecUseAuthenticationContext as String] = context
+        }
         query[kSecReturnData as String] = true; query[kSecMatchLimit as String] = kSecMatchLimitOne
         var result: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &result)
