@@ -17,7 +17,7 @@
 
 Save a debugging technique alongside the post it came from. The next time a test fails, press <kbd>⇧</kbd> <kbd>⌥</kbd> <kbd>Space</kbd> to find your prompt and insert it into Codex. **You decide when to send it.**
 
-The library works offline. You only need an OpenAI API key for assisted drafting and Weekly Picks. The interface and built-in examples are currently in Simplified Chinese.
+The library works offline. You need an OpenAI API key for Companion chat, assisted drafting and Weekly Picks. The interface and built-in examples are currently in Simplified Chinese.
 
 [Library screenshot](docs/images/design/20261212T040804Z/library.png) · [Editing workspace](docs/images/design/20261212T040804Z/workbench.png) · [Floating launcher](docs/images/design/20261212T040804Z/launcher.png)
 
@@ -50,6 +50,7 @@ Click the Dock or menu bar icon to open the management window. Search by title o
 
 | Shortcut | Action |
 | --- | --- |
+| Option + Space | Open, refocus or hide Companion |
 | Shift + Option + Space | Show or hide the launcher from any app |
 | ↑ / ↓ | Move through categories or prompts |
 | Return | Open the selected category or prompt |
@@ -59,6 +60,12 @@ Click the Dock or menu bar icon to open the management window. Search by title o
 | Command + , | Open the management window when Prompt Injector is active |
 
 Only the shortcut opens the launcher. Right-click or Control-click the menu bar icon to access the app menu and switch to **Control + Shift + Space** if the default shortcut is taken. The launcher remembers your selection and reading position.
+
+## Companion
+
+Press **Option + Space** and type your question. If another app owns the shortcut, right-click the Prompt Injector menu bar icon and choose **伴侣窗口**. Return sends a message to OpenAI from the chat composer. Shift + Return inserts a line break, Command + Period stops the answer, and Escape hides the window. Command + N starts a separate conversation. The clock opens earlier chats. The memory button opens editable personal preferences, including text you paste and confirm from ChatGPT.
+
+Companion saves chats and drafts locally. It summarizes older turns for long conversations and learns preferences from recent messages. When idle it can compare excerpts across chats. These background requests use the same paid API. Removing a preference leaves original chat messages intact. [Development checks and limitations](docs/companion-verification.md).
 
 ## Weekly Picks
 
@@ -78,11 +85,12 @@ The app reads the OpenAI and Claude feeds on V2EX and uses OpenAI web search for
 | Insert a prompt | The full prompt goes to the captured input field. The app never submits it |
 | Read a public link | The app requests the page from its host |
 | Identify techniques or generate prompts | OpenAI receives the relevant text and, for generation, the source, surrounding context, and category names and IDs |
+| Companion | OpenAI receives the current question, relevant preferences and conversation context. Summaries, learning and cross-chat consolidation send selected material separately. |
 | Generate Weekly Picks | OpenAI receives public post candidates, the date range, and your category names and IDs |
 
 OpenAI requests can incur charges. The app uses your own key and sets `store: false` on Responses API requests.
 
-For a complete backup, quit the app and copy **both** SQLite files from `~/Library/Application Support/Prompt Injector/`. The library lives in `library.sqlite3`. Drafts, usage events, and the saved weekly issue live in `library-activity.sqlite3`.
+For a complete backup, quit the app and copy the databases and the Companion directory from `~/Library/Application Support/Prompt Injector/`. The library lives in `library.sqlite3`. Drafts, usage events, and the saved weekly issue live in `library-activity.sqlite3`. Companion stores conversations and personal memory in `Companion/conversations.sqlite3`.
 
 ## Development
 

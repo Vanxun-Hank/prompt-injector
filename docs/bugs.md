@@ -1,5 +1,12 @@
 # Bug 与回归记录
 
+## Companion 的异常与排版回归 · 2026-12-19
+
+- V23。行内 Markdown 处理吞掉公式转义符，短伪凭证及无冒号的翻译材料可能进入提取批次。分别在原文渲染和提取前修正。见 testReadableBlocksPreserveSymbolsAndStyles、testQuotedEnglishAndChineseTasksAreNotBackgroundEvidence。
+- V24。界面向已完成的最后一轮展示了存储层不允许的重试操作。现仅在最后一轮失败、停止或中断时开放。空段也曾额外占用文本视图，现按段落设置间距并保留代码空行。见 testRetryOnlyForNonSuccessfulFinalAttempt、testMarkdownSpacingOnlyBetweenParagraphs。
+- V25。用 SQLite 触发器令 completed 表写入失败，曾丢失尾段并把界面留在生成中。现将失败状态连同末段保存在内存，写入恢复后提交。持续故障下禁止无提示退出，不重发网络请求。见 testFailedCompletionCommitDoesNotStrandAStreamingTurn、testPersistentWriteFaultBlocksQuitUntilRecoveryWithoutResend。
+- V26。拒绝内容也可能以 response.completed 结束。原先会被计入成功学习样本，现单独识别拒绝，保留文字且不推进学习。见 testRefusalIsShownButNotAcceptedAsLearnableCompletion。
+
 ## Companion 的条件偏好误用于其他主题 · 2026-12-19
 
 V21 首次失败时，翻译菜单和翻译论文都因「翻译」命中同一条偏好。59ed52e 将具体领域与通用翻译条件分开匹配。先失败再通过的用例为 testSpecificPreferenceCannotFollowTranslationIntoUnrelatedSubject 和 testPaperTranslationPreferenceDoesNotLeakIntoMenuTranslation。适用范围仍取决于有限的主题词与模型理解。
